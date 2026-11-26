@@ -115,7 +115,8 @@ test('process: refuses requests without the key, serves its manifest', async () 
 test('process: without secrets the card asks for setup and tools fail with the same hint', async () => {
   const card = await (await call('/cards/upcoming')).json();
   assert.deepEqual([card.view.type, card.view.tone], ['callout', 'warn']);
-  assert.match(card.view.text, /#\/dev\/plugins/);
+  assert.match(card.view.text, /市集頁的「已安裝」/);
+  assert.doesNotMatch(card.view.text, /#\/dev\/plugins/);
   for (const t of ['calendar.list', 'calendar.create', 'calendar.delete']) {
     const r = await call(`/tools/${t}`, { uid: 'x', title: 'x', start: '2026-11-16T10:00' });
     assert.equal(r.status, 500);

@@ -4,15 +4,16 @@
 > 未來規劃看 spec,設計決策看 spec/decisions/。
 
 ## 狀態：進行中（等 nas 驗收）
-0.4.0（tag `v0.4.0` = `e81fc97`，規格 0.5）已 push，並交給 Jarvis 的 `dashboard-f6` 加進官方目錄。nas 驗收還沒開始。
+0.4.1（tag `v0.4.1`）已 push：給使用者看的文字照 plugin-spec 0.5 改成白話，改帳號密碼的地方指市集頁。要請 Jarvis 的 `dashboard-b3` 把 v0.4.1 加進官方目錄，nas 才能照手冊驗收。
 
 ## 改到哪
-- 程式碼沒有改到一半的東西，工作區乾淨。
-- 問了 `dashboard-f6` 四個 plugin-spec 沒寫清楚的地方（更新時加上 `services`、從 tag 安裝後怎麼檢查更新、目錄裡新舊兩版預設裝哪個、回滾時服務綁定怎麼處理），等他們補文件後通知重讀。
+- 程式碼沒有改到一半的東西。
+- `spec/nas-acceptance.md` 已改寫成市集頁 `#/market` 的流程，StartedAt 對 `2026-11-26T09:36:34Z`。
 - vault 的 spec 副本還沒同步（`/wiki-sync-check`）；Wiki 的 Jarvis 頁還停在 0.3。
 
 ## 刻意留的洞（不是 bug,別急著修）
 - CLAUDE.md 第 5、7 行與 `spec/README.md` 第 4 行的 vault 路徑還是舊的：等使用者給新位置。
+- 錯誤訊息只寫「到 Jarvis 市集頁的「已安裝」」，PC 開發時其實在 `#/dev/plugins`：plugin-spec §1 規定這樣寫。
 - 驗收修了程式就要再升版號、打新 tag（已上架的版本不能改，plugin-spec §9）。
 - 自動建的「行事曆」沒有 `calendar-timezone`：靠精靈的設定那一步填。
 - 0.3 新元件（`adaptive`、`agenda.bars/allday/strike`、`calendar.items/selected`、`grid` 比例、`dialog: "wide"`）還沒用。
@@ -25,5 +26,5 @@
 - nas 上 `network: true` 的容器能經 `jarvis-services` 連到 Radicale。
 
 ## 下次第一件事
-使用者照 `spec/nas-acceptance.md` 在 nas 從零驗收 A–H，結果填進「紀錄」表；StartedAt 對 `2026-11-20T10:59:41Z`。
-拿到紀錄後，Jarvis 或文件的問題用 SendMessage 傳給 Jarvis（之前對接 `dashboard-84`，這次來的是 `dashboard-f6`，要確認傳給誰）；calendar 自己的問題記進這裡再修。
+確認 v0.4.1 已在官方目錄，使用者照 `spec/nas-acceptance.md` 在 nas 從零驗收 A–H，結果填進「紀錄」表。
+拿到紀錄後，Jarvis 或文件的問題用 SendMessage 傳給 `dashboard-b3`；calendar 自己的問題記進這裡再修。

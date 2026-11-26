@@ -1,7 +1,7 @@
 # calendar — 主規格
 
 版本：v0.1（2026-11-16 設計定案，來源是 Jarvis 主程式 ADR 0012 和當天的討論）
-狀態：v0.3 已實作（2026-11-18），依循主程式的 plugin 規格 0.4；只對假 Radicale 測過，還沒在 nas 實裝。
+狀態：v0.4 已實作（0.4.1，2026-11-26），依循主程式的 plugin 規格 0.5；只對假 Radicale 測過，還沒在 nas 實裝。
 
 協定以 Jarvis repo 的 `spec/plugin-spec.md` 為準。名稱或行為和 `plugin-spec.md` 不同時，以 `plugin-spec.md` 為準，並回頭修正本文件。
 
@@ -53,18 +53,19 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 - 顯示用的時區：`settings.json` 的 `timezone`；沒設定時用第一個行事曆的 `calendar-timezone`；都沒有時用 `Europe/London`。
 - 「今天」「進行中」都用這個時區判斷。主程式的表單 `date` 欄位送來的是不帶時區的本地時間（`YYYY-MM-DDTHH:MM`），也照這個時區解讀。
 
-## 3. 權限與祕密
+## 3. 權限與帳號密碼
 
 ```json
 "permissions": { "network": true, "secrets": ["caldav_url", "caldav_user", "caldav_password"], "wiki": false }
 ```
 
-- 祕密由使用者在 Jarvis 的 `#/dev/plugins` 填寫。主程式每次請求都帶 `x-plugin-secrets` 標頭（UTF-8 JSON 再做 base64url），由 `plugin-kit.js`（`KIT_SPEC` 0.5）解析後交給 handler。
-- 只會帶已經設定的祕密。缺任何一個時，卡片顯示 `callout`（`tone: warn`）「尚未設定 Radicale 連線，到 #/dev/plugins 填寫網址、帳號和密碼」，工具回錯誤。
-- 不要把標頭、祕密或完整的請求寫進日誌或錯誤訊息。
+- 帳號密碼由使用者在 Jarvis 填寫：nas 上是安裝精靈和市集頁的「已安裝」，PC 開發時是 `#/dev/plugins`。主程式每次請求都帶 `x-plugin-secrets` 標頭（UTF-8 JSON 再做 base64url），由 `plugin-kit.js`（`KIT_SPEC` 0.5）解析後交給 handler。
+- 只會帶已經設定的帳號密碼。缺任何一個時，卡片顯示 `callout`（`tone: warn`）「尚未設定 Radicale 連線，到 Jarvis 市集頁的「已安裝」填寫「Radicale 網址」「帳號」和「密碼」」（plugin-spec §1：叫使用者去改時寫市集頁和 `setup.secrets` 的標籤，不寫 `#/dev/plugins`、不放網址），工具回錯誤。
+- 不要把標頭、帳號密碼或完整的請求寫進日誌或錯誤訊息。
 - nas 上 `caldav_url` 填 `http://radicale:5232/<user>/`：Radicale 在共用的 `jarvis-services` Docker 網路上，主程式讓 `network: true` 的 plugin 容器自動接上同一個網路（`decisions/0001-shared-services-network.md`）。PC 上直接用 tailnet 網址。
-- 服務（規格 0.5）：manifest 宣告 `services.caldav`，三個輸出 `url`、`user`、`password` 對應到三個祕密。安裝精靈的「服務」那一步可以現在部署 Radicale 或選已部署的，精靈把值填進祕密；也可以自己填，plugin 分不出來源（`decisions/0002`）。
-- 安裝精靈（規格 0.4，v0.3）：manifest 的 `setup` 給三個祕密加上標籤和網址範例，`settings` 指向 `calendar.settings`。`/health` 的 `setup` 由 `setup(secrets)` 回報：缺哪個祕密就指那個欄位；網址格式不對、連不到、Radicale 回非 2xx 都指 `caldav_url`；`401` 指 `caldav_password`。錯誤訊息不帶祕密。
+- 服務（規格 0.5）：manifest 宣告 `services.caldav`，三個輸出 `url`、`user`、`password` 對應到三個帳號密碼。安裝精靈的「服務」那一步可以現在部署 Radicale 或選已部署的，精靈把值填進帳號密碼；也可以自己填，plugin 分不出來源（`decisions/0002`）。綁定是一欄一欄算的：使用者自己改過的那一欄就不再跟著服務的重設密碼更新（plugin-spec §2）。
+- 給使用者看的文字（`setup.notes`、標籤、提示、錯誤訊息）用白話，不寫 `jarvis-services` 這類技術詞（plugin-spec §2「使用者看得到的文字」）；`setup.notes` 也要寫自己填的方法，因為舊的主程式沒有「服務」那一步。
+- 安裝精靈（規格 0.4，v0.3）：manifest 的 `setup` 給三個帳號密碼加上標籤和網址範例，`settings` 指向 `calendar.settings`。`/health` 的 `setup` 由 `setup(secrets)` 回報：缺哪個帳號密碼就指那個欄位；網址格式不對、連不到、Radicale 回非 2xx 都指 `caldav_url`；`401` 指 `caldav_password`。錯誤訊息不帶帳號密碼。
 - 帳號底下沒有行事曆（剛部署的 Radicale 就是這樣）：`setup` 用 `MKCALENDAR` 在帳號底下建一本叫「行事曆」的事件行事曆，之後 iPhone 加入同一個帳號就看得到。只在一本都沒有時建，所以再測一次不會多建。建不起來（例如網址指到 Radicale 根目錄）才回錯誤並指 `caldav_url`。新建的行事曆沒有 `calendar-timezone`，所以要在精靈的設定那一步填時區，否則照 §2 用 `Europe/London`。
 
 ## 4. 設定（`DATA_DIR/settings.json`，v0.2）
@@ -148,7 +149,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 
 時間參數：`YYYY-MM-DDTHH:MM`（本地時間）或 `YYYY-MM-DD`（全天）。全天行程的 `end`，進出都是最後一天（包含）。`description` 給模型看，寫清楚格式。
 
-`calendar.create` 以外的工具都要附 `examples`，`npm run plugin:check` 會呼叫它們。`create` 不附，因為 check 拿到祕密時會真的新增一筆行程。`update`、`delete` 的範例用不存在的 `uid`，只會回「找不到」。
+`calendar.create` 以外的工具都要附 `examples`，`npm run plugin:check` 會呼叫它們。`create` 不附，因為 check 拿到帳號密碼時會真的新增一筆行程。`update`、`delete` 的範例用不存在的 `uid`，只會回「找不到」。
 
 | 工具 | `risk` | `input` | 說明 | 版本 |
 |---|---|---|---|---|
@@ -168,7 +169,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 ## 11. 錯誤與斷線
 
 - 連不到 Radicale（逾時 6 秒，主程式的上限是 8 秒）：卡片回非 2xx 和 `{error}`，主程式會顯示上次的快照加「無法連線」。
-- Radicale 回 `401`：卡片顯示 `callout`（`error`）「Radicale 帳號或密碼錯誤，到 #/dev/plugins 更新」。
+- Radicale 回 `401`：卡片顯示 `callout`（`error`）「Radicale 帳號或密碼錯誤，到 Jarvis 市集頁的「已安裝」更新「帳號」和「密碼」」。
 - nas 關機時整個 Jarvis 都不在，plugin 不用處理；也不要假設有背景工作會持續跑。
 
 ## 12. 版本與驗證
@@ -179,6 +180,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 | v0.2 | 寫入工具、表單、設定 | 更新後 `data/` 和卡片排版都在；新增的工具主程式正確處理 |
 | 回滾 | 換回 v0.1 的映像檔 | 舊版照常運作（v0.2 新增的 `settings.json` 舊版要能忽略） |
 | v0.3 | 配合主程式 0.4 的介面安裝：manifest 加 `setup`、kit 的 `setup(secrets)` 測連線（§3） | nas 上從零只用介面裝好、改版、回滾，`data/` 都在；只用介面移除後不留任何東西，可以馬上重裝（Jarvis repo 的移除需求 §8） |
+| v0.4 | 配合規格 0.5：manifest 宣告 `services.caldav`，帳號底下沒有行事曆時 `setup` 自動建一本（§3）；0.4.1 把給使用者看的文字改成白話、改帳號密碼的地方改指市集頁 | nas 上從零用「服務」那一步部署 Radicale 並裝好；從 v0.3 更新時出現「服務」那一步；回滾到 v0.3 後帳號密碼和綁定都不變（`spec/nas-acceptance.md`） |
 | 之後 | 讀 Google 的 iCal 私人網址（新增 secret `google_ical_url`，唯讀） | 新增權限時，主程式要求重新確認，不會直接放寬 |
 
 ## 13. 開發
@@ -189,9 +191,9 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 - 可以讀的文件：Jarvis repo 的 `spec/plugin-spec.md`，以及 `npm run dev` 之後的 `http://127.0.0.1:3000/#/dev/components`。Jarvis repo 的其他檔案（ADR、HANDOFF、主 spec、程式碼）不讀；文件不夠用時，把缺什麼寫進本 repo 的 HANDOFF，回 Jarvis repo 處理。
 - 在 Jarvis repo 跑主程式並載入本 plugin：`JARVIS_PLUGINS=../Plugins npm run dev`（指向 plugin 資料夾的上一層，會取代預設的 plugin 資料夾）。
 - 檢查：在 Jarvis repo `npm run plugin:check ../Plugins/calendar`。
-- 測試：`npm test`。CalDAV 用 `node:http` 架一個假伺服器回固定的 XML，不依賴真的 Radicale。至少要涵蓋：全天和跨日行程、重複行程展開後的多筆、§5 每一種狀態、時區換算、`412` 衝突、祕密缺漏。
+- 測試：`npm test`。CalDAV 用 `node:http` 架一個假伺服器回固定的 XML，不依賴真的 Radicale。至少要涵蓋：全天和跨日行程、重複行程展開後的多筆、§5 每一種狀態、時區換算、`412` 衝突、帳號密碼缺漏。
 - 手動測：PC 上可以直接連 nas 的 Radicale（PC 在 tailnet 上）；用一個測試用的行事曆，不要動真的行程。
-- 發佈：推到 GitHub，在 nas 用 Jarvis 的 `scripts/plugin.sh install calendar <git 網址>`，改版用 `update`。主程式 0.4 之後改成在 `#/dev/plugins` 的安裝精靈貼網址安裝，`plugin.sh` 留著當救援用。安裝精靈只支援公開 repo（clone 時不帶帳號）；本 repo 已經公開（`https://github.com/Lodiance/Jarvis_Plugin_Calendar`），可以用精靈裝。
+- 發佈：推到 GitHub，每一版打同名 tag（`v0.4.1`）；tag 打了就不改，有問題就升版號（plugin-spec §9「版本」）。nas 上在 Jarvis 的市集頁 `#/market` 安裝：官方目錄（Jarvis 那邊加進去的 tag，預設裝最新的那個，使用者只會在新版加進目錄後看到「更新到 v…」），或「自行加入」貼網址（檢查更新一律抓 `main` 最新的 commit）。`scripts/plugin.sh` 留著當救援用。安裝精靈只支援公開 repo（clone 時不帶帳號）；本 repo 已經公開（`https://github.com/Lodiance/Jarvis_Plugin_Calendar`），可以用精靈裝。
 
 ## 14. 待決
 

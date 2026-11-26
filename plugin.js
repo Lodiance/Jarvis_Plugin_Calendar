@@ -12,7 +12,7 @@ import { upcomingView, monthView, eventView, formView, settingsView } from './vi
 
 const manifest = JSON.parse(fs.readFileSync(new URL('./manifest.json', import.meta.url)));
 const MAX_RANGE_DAYS = 62;
-const SETUP = '尚未設定 Radicale 連線，到 #/dev/plugins 填寫網址、帳號和密碼';
+const SETUP = '尚未設定 Radicale 連線，到 Jarvis 市集頁的「已安裝」填寫「Radicale 網址」「帳號」和「密碼」';
 const RECURRING = '這是重複行程，請在 iPhone 修改';
 
 const DAY = /^\d{4}-\d\d-\d\d$/, WHEN = /^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/, MONTH = /^\d{4}-\d\d$/;
@@ -251,7 +251,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       const c = creds(s);
       if (!(await listCalendars(c)).length) {
         try { await makeCalendar(c, '行事曆'); } catch (e) { if (!(e instanceof CalDavError) || e.status === 401) throw e; }
-        if (!(await listCalendars(c)).length) return { ok: false, error: '這個網址底下沒有行事曆，也沒辦法建立：網址要指到帳號那一層（結尾要有 /）', field: 'caldav_url' };
+        if (!(await listCalendars(c)).length) return { ok: false, error: '這個網址底下沒有行事曆，也沒辦法建立：網址要是 Radicale 的網址加上帳號，結尾要有 /', field: 'caldav_url' };
       }
       return { ok: true };
     } catch (e) {
@@ -274,7 +274,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
             tz => { let d = localTime(now, tz).slice(0, 10); for (let i = 0; i < days; i++) d = nextDay(d); return zonedToUtc(d, tz); });
           return { updated_at: now.toISOString(), view: upcomingView(events, { now, tz, days }) };
         } catch (e) {
-          if (e instanceof CalDavError && e.status === 401) return callout('error', 'Radicale 帳號或密碼錯誤，到 #/dev/plugins 更新');
+          if (e instanceof CalDavError && e.status === 401) return callout('error', 'Radicale 帳號或密碼錯誤，到 Jarvis 市集頁的「已安裝」更新「帳號」和「密碼」');
           throw e; // non-2xx: the host keeps showing the last snapshot
         }
       },
