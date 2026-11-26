@@ -13,7 +13,7 @@ Jarvis（`dashboard-84` session）說 0.5 已定案，nas 已升級、清乾淨�
 
 ## 刻意留的洞（不是 bug,別急著修）
 - CLAUDE.md 第 5、7 行與 `spec/README.md` 第 4 行的 vault 路徑還是搬家前的舊路徑：使用者說 vault 先不管，等他給新位置再改。
-- `manifest.version` 還是 0.3.0：要不要升版由使用者決定。
+- 版號 0.4.0（tag `v0.4.0`）是規格 0.5 的第一版；nas 驗收還沒做，驗收發現問題要改程式的話，修完要再升版號、打新 tag（已上架的版本不能改內容，plugin-spec §9）。
 - 自動建的「行事曆」沒有 `calendar-timezone`：時區靠精靈設定那一步填，沒填就是 `Europe/London`（spec §2）。
 - 0.3 新元件（`adaptive`、`agenda.bars/allday/strike`、`calendar.items/selected`、`grid` 比例、`dialog: "wide"`）還沒用。
 - `calendar.create` 不附 `examples`（spec §10），否則 check 會真的新增行程。

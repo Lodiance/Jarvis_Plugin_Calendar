@@ -1,6 +1,6 @@
 {
   "id": "calendar",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "spec": "0.5",
   "permissions": { "network": true, "secrets": ["caldav_url", "caldav_user", "caldav_password"], "wiki": false },
   "services": {

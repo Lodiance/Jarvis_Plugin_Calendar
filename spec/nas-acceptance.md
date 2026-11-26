@@ -16,7 +16,7 @@
 ## A. 從零安裝，服務選「現在部署」
 
 1. [ ] `#/dev/plugins` → 安裝 → 貼 `https://github.com/Lodiance/Jarvis_Plugin_Calendar`，分支／tag 留空。
-2. [ ] 審核：id `calendar`、版本 `0.3.0`、卡片 `upcoming`、8 個工具（`list`／`month`／`event`／`form` 是 `read`，其餘 `internal`）、
+2. [ ] 審核：id `calendar`、版本 `0.4.0`、卡片 `upcoming`、8 個工具（`list`／`month`／`event`／`form` 是 `read`，其餘 `internal`）、
        權限是 `network` 加三個祕密，並標示「可以把帳密送到外面」；`setup.notes` 有顯示，裡面的連結不會自動打開。
 3. [ ] 建置完成後出現「服務」那一步，`caldav` 有三個選項（用已部署的／現在部署／自己填）。選**現在部署**，帳號名稱填一個（例如 `jordan`）。
 4. [ ] 密碼只顯示一次 → **抄下來**（E 段的 iPhone 和 G 段手動填都要用）。
