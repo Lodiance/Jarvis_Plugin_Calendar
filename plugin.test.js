@@ -35,13 +35,21 @@ const SEED = {
 let store, etagN, sabotage; // sabotage: the next PUT/DELETE finds the event changed elsewhere first
 // account: 'ready' has the seeded calendar; 'empty' is a fresh Radicale until a MKCALENDAR; 'locked' refuses MKCALENDAR.
 let account, made;
-const reset = () => { store = new Map(Object.entries(SEED).map(([h, d]) => [h, { ics: d, etag: `"e${etagN = (etagN ?? 0) + 1}"` }])); sabotage = false; account = 'ready'; made = []; };
+const reset = () => { store = new Map(Object.entries(SEED).map(([h, d]) => [h, { ics: d, etag: `"e${etagN = (etagN ?? 0) + 1}"` }])); sabotage = false; account = 'ready'; made = []; log = []; };
 const EMPTY = `<?xml version="1.0"?><multistatus xmlns="DAV:"><response><href>/u/</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response></multistatus>`;
 const multistatus = body => `<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">${body}</multistatus>`;
-const PROPFIND = multistatus(`<response><href>/u/cal/</href><propstat><prop><displayname>個人</displayname>
+// The ctag follows every change to the store, the way Radicale's does.
+const ctag = () => [...store].map(([h, r]) => h + r.etag).join();
+const PROPFIND = () => multistatus(`<response><href>/u/cal/</href><propstat><prop><displayname>個人</displayname>
   <resourcetype><collection/><C:calendar/></resourcetype><C:calendar-timezone>BEGIN:VTIMEZONE&#13;
 TZID:Asia/Taipei&#13;
-END:VTIMEZONE</C:calendar-timezone></prop></propstat></response>`);
+END:VTIMEZONE</C:calendar-timezone><getctag xmlns="http://calendarserver.org/ns/">${ctag()}</getctag></prop></propstat></response>`);
+let log; // methods the fake has served since reset()
+// What the iPhone does: change an event on the server, with a new ETag.
+const editElsewhere = (uid, title) => {
+  const r = [...store.values()].find(x => x.ics.includes('UID:' + uid));
+  r.ics = r.ics.replace(/SUMMARY:[^\r\n]*/, 'SUMMARY:' + title); r.etag = `"e${++etagN}"`;
+};
 const report = body => {
   const uid = body.match(/<C:text-match[^>]*>([^<]*)</)?.[1];
   const hits = [...store].filter(([, r]) => !uid || r.ics.includes('UID:' + uid));
@@ -55,7 +63,8 @@ function radicaleHandler(req, res, body) {
     sabotage = false;
     cur.ics = cur.ics.replace(/SUMMARY:[^\r\n]*/, 'SUMMARY:別處改的'); cur.etag = `"e${++etagN}"`;
   }
-  if (req.method === 'PROPFIND') return res.writeHead(207).end(account === 'ready' ? PROPFIND : EMPTY);
+  log.push(req.method);
+  if (req.method === 'PROPFIND') return res.writeHead(207).end(account === 'ready' ? PROPFIND() : EMPTY);
   if (req.method === 'MKCALENDAR') {
     if (account === 'locked') return res.writeHead(403).end();
     made.push({ url: req.url, body }); account = 'ready';
@@ -288,6 +297,49 @@ test('412: changed elsewhere between read and write → no retry, show the lates
   assert.ok(byUid('standup')); // not deleted
 });
 
+test('changed on the iPhone while the form or the event was open → conflict, the iPhone version stays', async () => {
+  const { tools } = plugin();
+  const form = (await tools['calendar.form']({ uid: 'standup' })).view;
+  editElsewhere('standup', 'iPhone 改的');
+  const r = await tools['calendar.update']({ ...form.submit.input, title: '我改的' });
+  assert.deepEqual([r.notice, r.result.conflict], ['行程在別處被改過，已重新載入', true]);
+  assert.equal(r.view.children[0].text, 'iPhone 改的');
+  assert.match(byUid('standup'), /SUMMARY:iPhone 改的/);
+
+  const shown = (await tools['calendar.event']({ uid: 'standup', start: '2026-11-16T10:00' })).view;
+  const del = shown.children.at(-1).children.find(b => b.label === '刪除').action;
+  editElsewhere('standup', '又改了');
+  const d = await tools[del.tool](del.input);
+  assert.equal(d.notice, '行程在別處被改過，已重新載入');
+  assert.ok(byUid('standup')); // not deleted
+
+  // Without an etag (the AI's calls) the write goes through as before.
+  assert.equal((await tools['calendar.update']({ uid: 'standup', title: 'AI 改的' })).notice, '已更新「AI 改的」');
+});
+
+test('month cache: same ctag → no REPORT; a change elsewhere shows on the next request; neighbours prefetched', async () => {
+  await new Promise(r => setTimeout(r, 100)); // earlier tests' background prefetches land here otherwise
+  log.length = 0;
+  const { tools } = plugin();
+  await tools['calendar.month']({ date: '2026-11-16' });
+  const reports = () => log.filter(m => m === 'REPORT').length;
+  // November, then October and December in the background (real HTTP, so wait for them).
+  for (let i = 0; i < 100 && reports() < 3; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(reports(), 3);
+
+  log.length = 0;
+  for (const date of ['2026-11-17', '2026-11-20']) await tools['calendar.month']({ date });
+  await tools['calendar.list']({ from: '2026-12-01', to: '2026-12-31' }); // prefetched
+  await new Promise(r => setTimeout(r, 50)); // room for a stray background REPORT to show up
+  assert.deepEqual([...new Set(log)], ['PROPFIND']); // only "has anything changed?"
+
+  editElsewhere('standup', 'iPhone 改的');
+  log.length = 0;
+  const r = await tools['calendar.list']({ from: '2026-11-16' });
+  assert.ok(log.includes('REPORT'));
+  assert.deepEqual(r.result.map(e => e.title), ['iPhone 改的']);
+});
+
 test('delete: removes the event and returns that day', async () => {
   const r = await plugin().tools['calendar.delete']({ uid: 'xmas' });
   assert.equal(r.notice, '已刪除「聖誕節」');
@@ -303,7 +355,7 @@ test('form: new on a date, edit prefilled with all-day end inclusive', async () 
   assert.equal(n.children.find(f => f.name === 'start').value, '2026-11-20T09:00');
   const trip = await tools['calendar.create']({ title: '旅行', start: '2026-11-20', end: '2026-11-22' });
   const e = (await tools['calendar.form']({ uid: trip.result.uid })).view;
-  assert.deepEqual(e.submit.input, { uid: trip.result.uid });
+  assert.deepEqual(e.submit.input, { uid: trip.result.uid, etag: store.get(`/u/cal/${trip.result.uid}.ics`).etag });
   assert.deepEqual(['title', 'allday', 'start', 'end'].map(n => { const f = e.children.find(c => c.name === n); return f.value ?? f.checked; }),
     ['旅行', true, '2026-11-20T00:00', '2026-11-22T00:00']);
   assert.equal(e.children.some(c => c.name === 'calendar'), false);
@@ -313,6 +365,12 @@ test('settings: form, validation, saved values used by the card; a broken file m
   const { tools, cards } = plugin();
   const form = (await tools['calendar.settings']({})).view;
   assert.deepEqual(form.children.map(c => [c.name, c.value]), [['timezone', ''], ['days', 3], ['calendar', '個人']]);
+  const zone = form.children[0];
+  assert.equal(zone.type, 'select');
+  assert.deepEqual(zone.options.slice(0, 2), [{ value: '', label: '跟行事曆一樣（台北）' }, { value: 'Asia/Taipei', label: '台北（UTC+8）' }]);
+  // A zone saved earlier that isn't in the short list stays selectable.
+  await tools['calendar.settings']({ timezone: 'America/Sao_Paulo' });
+  assert.ok((await tools['calendar.settings']({})).view.children[0].options.some(o => o.value === 'America/Sao_Paulo'));
   await assert.rejects(tools['calendar.settings']({ timezone: 'Mars/Base' }), /不認得的時區/);
   await assert.rejects(tools['calendar.settings']({ days: 20 }), /1–14/);
   assert.equal((await tools['calendar.settings']({ timezone: 'Europe/London', days: 1 })).notice, '已儲存設定');

@@ -151,7 +151,7 @@ export function eventView(ev, { now = new Date(), tz, all = [ev] }) {
     { type: 'row', align: 'end', children: [
       ...(c.recurring ? [] : [
         { type: 'button', label: '編輯', action: { tool: 'calendar.form', input: { uid: c.uid } } },
-        { type: 'button', label: '刪除', style: 'danger', confirm: `刪除「${c.title || '（無標題）'}」？`, action: { tool: 'calendar.delete', input: { uid: c.uid } } },
+        { type: 'button', label: '刪除', style: 'danger', confirm: `刪除「${c.title || '（無標題）'}」？`, action: { tool: 'calendar.delete', input: { uid: c.uid, ...(c.etag && { etag: c.etag }) } } },
       ]),
       { type: 'button', label: '回到月曆', action: { tool: 'calendar.month', input: { date: localTime(c.start, tz).slice(0, 10) } } },
     ] },
@@ -160,12 +160,13 @@ export function eventView(ev, { now = new Date(), tz, all = [ev] }) {
 
 // §9 add/edit form. `ev` (parsed, non-recurring) means edit; otherwise a new event on `date`.
 // All-day `end` in the form is the last day, inclusive; the date fields are datetime, all-day takes the date part.
-export function formView({ ev, date, tz, cals = [], calendar }) {
+// `etag` is the version the edit form was drawn from; `calendar.update` refuses to write over a newer one.
+export function formView({ ev, etag, date, tz, cals = [], calendar }) {
   const local = d => localTime(d, tz).slice(0, 16);
   const start = ev ? local(ev.start) : `${date}T09:00`;
   const end = !ev ? undefined : ev.allday ? daysOf(ev, tz).at(-1) + 'T00:00' : local(ev.end);
   return { type: 'form', submit: ev
-    ? { tool: 'calendar.update', input: { uid: ev.uid }, label: '儲存' }
+    ? { tool: 'calendar.update', input: { uid: ev.uid, ...(etag && { etag }) }, label: '儲存' }
     : { tool: 'calendar.create', label: '新增', style: 'primary' }, children: [
     { type: 'input', name: 'title', label: '標題', value: ev?.title ?? '', required: true, max_length: 200 },
     { type: 'checkbox', name: 'allday', label: '全天', checked: ev?.allday ?? false },
@@ -180,8 +181,26 @@ export function formView({ ev, date, tz, cals = [], calendar }) {
 }
 
 // §4 settings form; `settings` is what's saved, `cals` the calendars to choose from.
-export const settingsView = ({ settings, days, cals }) => ({ type: 'form', submit: { tool: 'calendar.settings', label: '儲存' }, children: [
-  { type: 'input', name: 'timezone', label: '時區（例如 Asia/Taipei；留空用行事曆的時區）', value: settings.timezone ?? '', max_length: 60 },
+// The host's `select` is the browser's own (no search), so only common zones; a saved one that isn't listed stays
+// selectable. Offsets are today's, so they follow daylight saving.
+const ZONES = [
+  ['Asia/Taipei', '台北'], ['Asia/Hong_Kong', '香港'], ['Asia/Shanghai', '上海'], ['Asia/Tokyo', '東京'], ['Asia/Seoul', '首爾'],
+  ['Asia/Singapore', '新加坡'], ['Asia/Bangkok', '曼谷'], ['Asia/Kolkata', '印度'], ['Asia/Dubai', '杜拜'],
+  ['Australia/Sydney', '雪梨'], ['Pacific/Auckland', '奧克蘭'], ['Europe/London', '倫敦'], ['Europe/Paris', '巴黎'],
+  ['Europe/Berlin', '柏林'], ['America/New_York', '紐約'], ['America/Chicago', '芝加哥'], ['America/Denver', '丹佛'],
+  ['America/Los_Angeles', '洛杉磯'], ['Pacific/Honolulu', '檀香山'], ['UTC', '世界標準時間'],
+];
+const offset = (tz, now) => new Intl.DateTimeFormat('en', { timeZone: tz, timeZoneName: 'shortOffset' })
+  .formatToParts(now).find(p => p.type === 'timeZoneName').value.replace('GMT', 'UTC');
+function zoneOptions(saved, calTz, now) {
+  const zones = saved && !ZONES.some(([z]) => z === saved) ? [[saved, saved], ...ZONES] : ZONES;
+  const fallback = calTz ? ZONES.find(([z]) => z === calTz)?.[1] ?? calTz : '行事曆沒設定，會用倫敦時間';
+  return [{ value: '', label: `跟行事曆一樣（${fallback}）` }, ...zones.map(([z, name]) => ({ value: z, label: `${name}（${offset(z, now)}）` }))];
+}
+
+export const settingsView = ({ settings, days, cals, now = new Date() }) => ({ type: 'form', submit: { tool: 'calendar.settings', label: '儲存' }, children: [
+  { type: 'select', name: 'timezone', label: '時區', value: settings.timezone ?? '',
+    options: zoneOptions(settings.timezone, cals.find(k => k.timezone)?.timezone, now) },
   { type: 'number', name: 'days', label: '卡片顯示今天起幾天', value: days, min: 1, max: 14, step: 1 },
   ...(cals.length ? [{ type: 'select', name: 'calendar', label: '新增行程預設寫入', value: settings.calendar ?? cals[0].name,
     options: cals.map(c => ({ value: c.name, label: c.name })) }] : []),

@@ -6,7 +6,7 @@ export class CalDavError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-const NS = 'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"';
+const NS = 'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/"';
 
 async function dav(method, url, { user, password }, body, { headers = { depth: '1', 'content-type': 'application/xml; charset=utf-8' }, ok = [207] } = {}) {
   let res;
@@ -38,15 +38,19 @@ const unxml = (s = '') => {
 };
 
 // `url` may be the user's calendar home or a single calendar; both come back as a list.
+// `version` is the calendar's ctag (or sync-token): it changes whenever anything in the calendar does, so cached
+// events stay valid while it doesn't. null when the server sends neither.
 export async function listCalendars(creds) {
   const xml = await dav('PROPFIND', creds.url, creds,
-    `<?xml version="1.0" encoding="utf-8"?><D:propfind ${NS}><D:prop><D:displayname/><D:resourcetype/><C:calendar-timezone/></D:prop></D:propfind>`);
+    `<?xml version="1.0" encoding="utf-8"?><D:propfind ${NS}><D:prop><D:displayname/><D:resourcetype/><C:calendar-timezone/>` +
+    `<CS:getctag/><D:sync-token/></D:prop></D:propfind>`);
   return els(xml, 'response').flatMap(r => {
     if (!els(els(r, 'resourcetype')[0] ?? '', 'calendar').length) return [];
     const href = new URL(unxml(els(r, 'href')[0]).trim(), creds.url).href;
     const name = unxml(els(r, 'displayname')[0]).trim() || decodeURIComponent(href.split('/').filter(Boolean).pop());
     const timezone = unxml(els(r, 'calendar-timezone')[0]).match(/^TZID:(.+)$/m)?.[1].trim();
-    return [{ href, name, timezone }];
+    const version = unxml(els(r, 'getctag')[0]).trim() || unxml(els(r, 'sync-token')[0]).trim() || null;
+    return [{ href, name, timezone, version }];
   });
 }
 
@@ -61,13 +65,17 @@ export async function makeCalendar(creds, name) {
 }
 
 // Radicale expands recurring events into one VEVENT per occurrence, so no RRULE handling here.
+// Each event carries its resource's `etag`, so a later write can tell whether it changed since (§2 寫入).
 export async function fetchEvents(cal, creds, from, to, tz) {
   const t = d => d.toISOString().replace(/[-:]|\.\d+/g, '');
   const range = `start="${t(from)}" end="${t(to)}"`;
   const xml = await dav('REPORT', cal.href, creds,
-    `<?xml version="1.0" encoding="utf-8"?><C:calendar-query ${NS}><D:prop><C:calendar-data><C:expand ${range}/></C:calendar-data></D:prop>` +
+    `<?xml version="1.0" encoding="utf-8"?><C:calendar-query ${NS}><D:prop><D:getetag/><C:calendar-data><C:expand ${range}/></C:calendar-data></D:prop>` +
     `<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range ${range}/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`);
-  return els(xml, 'calendar-data').flatMap(d => parseEvents(unxml(d), tz)).map(e => ({ ...e, calendar: cal.name }));
+  return els(xml, 'response').flatMap(r => {
+    const etag = unxml(els(r, 'getetag')[0]).trim() || undefined;
+    return parseEvents(unxml(els(r, 'calendar-data')[0]), tz).map(e => ({ ...e, calendar: cal.name, etag }));
+  });
 }
 
 // --- writing (§2 寫入): find the stored resource by UID, then PUT/DELETE it with its ETag ---

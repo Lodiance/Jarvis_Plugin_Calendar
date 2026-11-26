@@ -1,4 +1,4 @@
-# calendar — nas 驗收手冊（plugin 規格 0.5，calendar 0.4.1）
+# calendar — nas 驗收手冊（plugin 規格 0.5，calendar 0.4.2）
 
 對應 calendar-spec §12 的 v0.4 驗收項目，以及 Jarvis 的 plugin-spec（§1「帳號密碼」、§2 `services` 和「使用者看得到的文字」、§9）。
 本手冊沒寫到、或和 plugin-spec 不一致時，以 plugin-spec 為準，並記進最後的「紀錄」。
@@ -8,16 +8,16 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 
 ## 0. 開始前
 
-- [ ] tag `v0.4.1` 已經 push，Jarvis 已經把它加進官方目錄（目錄裡 calendar 有 v0.3.0 和 v0.4.1；v0.4.0 有沒有列都可以）。
+- [ ] tag `v0.4.2` 已經 push，Jarvis 已經把它加進官方目錄（目錄裡 calendar 有 v0.3.0 到 v0.4.2）。A–E 段第一輪是在 0.4.1 上做的，接著做下面的 E2 段。
 - [ ] nas 是乾淨的：市集頁「已安裝」沒有 plugin、`#/dev/services` 沒有服務；Jarvis 的 `plugins/.staging`、`plugins/.removed` 是空的。
-- [ ] 記下 jarvis 容器的 StartedAt：`docker inspect -f '{{.State.StartedAt}}' <jarvis 容器>` → 應該是 `2026-11-26T09:36:34Z`
+- [ ] 記下 jarvis 容器的 StartedAt：`docker inspect -f '{{.State.StartedAt}}' <jarvis 容器>` → 應該是 `2026-11-26T15:24:12Z`（Jarvis 2026-11-26 第三次升級後的值）
       （Jarvis 之後又升級的話會變，以升級後的值為準）。之後每一大段做完都再看一次，**安裝和移除都不該讓它變動**。
 - [ ] 準備一支 iPhone（E 段用），在 tailnet 上。
 
 ## A. 從官方目錄安裝，服務選「現在部署」
 
-1. [ ] `#/market` → 官方目錄 → calendar：預設的版本是 **0.4.1**，版本選單看得到 0.3.0。安裝。
-2. [ ] 審核：版本 `0.4.1`、卡片「行事曆」；能做的事分三類：「查詢和顯示資料」4 項、「新增、修改或刪除資料」4 項、「對外做事」0 項；
+1. [ ] `#/market` → 官方目錄 → calendar：預設的版本是 **0.4.2**，版本選單看得到 0.3.0。安裝。
+2. [ ] 審核：版本 `0.4.2`、卡片「行事曆」；能做的事分三類：「查詢和顯示資料」4 項、「新增、修改或刪除資料」4 項、「對外做事」0 項；
        權限用白話列出（連網、三個帳號密碼），並標示「可以把帳號密碼送到外面」；畫面上沒有 `string`、`uid`、`YYYY-MM-DD` 這類字，
        工具的完整說明只在「技術細節」裡。`setup.notes` 有顯示，是白話、沒有 `jarvis-services`。來源、評分卡、風險標示有顯示。
 3. [ ] 建置完成後出現「服務」那一步，`caldav` 有三個選項（用已部署的／現在部署／自己填）。選**現在部署**，帳號名稱填一個（例如 `jordan`）。
@@ -62,20 +62,36 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 
 ## E. iPhone
 
-1. [ ] 照 Jarvis 服務需求 §7 設好 `tailscale serve`（手動，這是剩下要手動做的兩件事之一）。
-2. [ ] iPhone 設定 → 行事曆 → 帳號 → 加入帳號 → 其他 → CalDAV：伺服器填 tailscale serve 的網址，帳號和**目前的**密碼（C 段抄的）。
+1. [ ] 在 nas 主機上執行（要 sudo，每台 nas 一次；Radicale 部署完成的畫面也有這行）：
+       `sudo tailscale serve --bg --https=5232 http://127.0.0.1:5232` → `tailscale serve status` 看得到 `https://<nas>.<tailnet>.ts.net:5232`。
+2. [ ] iPhone 設定 → 行事曆 → 帳號 → 加入帳號 → 其他 → 加入 CalDAV 帳號：
+       伺服器：**從 Radicale 部署完成的畫面複製**，不要照範例自己打（格式是 `https://<nas>.<tailnet>.ts.net:5232/`，埠一定要寫），使用者名稱是部署時的帳號，密碼是**目前的**密碼（C 段抄的）。
+       進階設定應該自動帶出：「使用 SSL」開、連接埠 5232、帳號 URL `https://<nas>.<tailnet>.ts.net:5232/<帳號>/`。
+       沒自動帶出、或要用別的格式才連得上，照實記進紀錄（Jarvis 也還沒用真的 iPhone 驗過）。
 3. [ ] 看到一本「行事曆」（只有一本），B 段建的行程都在，**時間和 Jarvis 顯示的一樣**（驗證 UTC 寫入，iPhone 顯示當地時間）。
 4. [ ] iPhone 新增一個行程 → Jarvis 卡片最多 5 分鐘後出現（或在月曆裡換一下日子馬上看到）。
 5. [ ] 在 Jarvis 編輯第 4 步 iPhone 建的行程 → 成功，iPhone 上跟著變（驗證用 `UID` 找行程）。
 6. [ ] iPhone 建一個每天重複的行程 → Jarvis 每天都有一筆；點開只顯示「這是重複行程，請在 iPhone 修改」，沒有編輯和刪除。
 7. [ ] 衝突：在 Jarvis 打開某個行程的編輯表單先不送出 → iPhone 改同一個行程 → 回 Jarvis 送出 → 提示「行程在別處被改過，已重新載入」，顯示 iPhone 改過的版本。
 
+## E2. 更新到 0.4.2（第一輪在 0.4.1 上做過 A–E，從這裡接續）
+
+1. [ ] 市集頁「已安裝」出現「更新到 v0.4.2」→ 審核畫面分成「權限」和「功能」兩塊：權限沒有變；功能沒有新增或拿掉，類型沒有變高。更新。
+2. [ ] 更新後設定、卡片都在；StartedAt 沒變。
+3. [ ] 重做 E.7（衝突）：在 Jarvis 打開某個行程的編輯表單先不送出 → iPhone 改同一個行程，**等 iPhone 存好**（關掉行程再打開，確認改好了）→ 回 Jarvis 送出 →
+       提示「行程在別處被改過，已重新載入」，顯示 iPhone 改過的版本；iPhone 上的內容沒有被蓋掉。
+4. [ ] 刪除也一樣：在 Jarvis 打開行程細節 → iPhone 改這個行程 → 回 Jarvis 按「刪除」→ 同樣的提示，行程沒被刪。
+5. [ ] 月曆：同一個月裡點不同的日子、按「‹」「›」換到前後一個月，都不應該卡（第一次打開月曆時可能還是要等一下）。
+6. [ ] iPhone 改一個行程 → 在 Jarvis 月曆換一下日子，馬上看到改過的內容（不用等換月）。
+7. [ ] 「設定」的時區是下拉選單：第一個是「跟行事曆一樣（…）」，接著是「台北（UTC+8）」等常用時區；目前選的是 `Asia/Taipei`（台北）。
+       改成別的再改回台北 → 卡片的時間跟著變、再變回來。
+
 ## F. 移除、還原、徹底刪除
 
 1. [ ] 市集頁「已安裝」→ calendar →「移除」→ 卡片消失；nas 上 `docker ps -a`、`docker images`、`docker network ls` 都沒有 calendar 的東西；
        程式和 `DATA_DIR` 在 `plugins/.removed/`。
 2. [ ] Radicale 還在，iPhone 上的行程都還在；`#/dev/services` 嘗試移除 Radicale → 仍然被拒絕（「移除」的 plugin 綁定還保留）。
-3. [ ] 「還原」→ 要重新確認權限；帳號密碼沿用（不用重填）；設定還是 5 天、`Asia/Taipei`；卡片回來。
+3. [ ] **移除前**先把卡片拖到不是預設的位置、改一下大小（只有新版 Jarvis 上做的移除才會記住位置）。「還原」→ 要重新確認權限；帳號密碼沿用（不用重填）；設定還是 5 天、`Asia/Taipei`；卡片自動回到**移除前的位置和大小**（原位被佔了就往下推；plugin-spec §8 第 7 點）。
 4. [ ] 「徹底刪除」→ `plugins/.removed/` 是空的；沒有 calendar 的帳號密碼；Radicale 和行程還在；
        `#/dev/services` 不再顯示 calendar 在用 Radicale（**不要真的移除 Radicale**）。
 5. [ ] StartedAt 沒變。
@@ -85,26 +101,34 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 1. [ ] `#/market` → 官方目錄 → calendar → 版本選單選 **0.3.0**（規格 0.4，沒有 `services`）安裝 → 精靈**沒有**服務那一步。
 2. [ ] 自己填：網址 `http://radicale:5232/<帳號>/`、帳號、目前的密碼 → 測試連線通過（帳號底下已經有「行事曆」，不會再建）。
 3. [ ] 設定改天數 7 → 卡片顯示 7 天，看得到 iPhone 的行程。`#/dev/services` 沒有顯示 calendar 在用 Radicale（自己填的不綁）。
-4. [ ] 市集頁「已安裝」出現「更新到 v0.4.1」→ 按下去：權限差異應該沒有多要的權限。
+4. [ ] 市集頁「已安裝」出現「更新到 v0.4.2」→ 按下去：權限差異應該沒有多要的權限。
 5. [ ] 建置後出現「服務」那一步 → 選**用已經部署的** → 填帳號密碼那一步三欄都顯示「已由 Radicale 填入」（蓋掉第 2 步自己填的值）→ 測試連線通過。
 6. [ ] 更新後 `DATA_DIR` 都在：還是 7 天；卡片正常；`#/dev/services` 顯示 calendar 在用 Radicale。
 7. [ ] `#/dev/plugins` →「回到上一版」→ 回到 0.3.0，卡片正常，還是 7 天。帳號密碼和綁定不動：`#/dev/services` 仍顯示 calendar 在用、Radicale 不能移除。
-8. [ ] 回滾後市集頁「已安裝」是否再出現「更新到 v0.4.1」→ 記下實際行為（plugin-spec 沒寫，記進紀錄）。
+8. [ ] 回滾後市集頁「已安裝」是否再出現「更新到 v0.4.2」→ 記下實際行為（plugin-spec 沒寫，記進紀錄）。
 9. [ ] StartedAt 沒變。
 
 ## H. 自行加入、取消安裝
 
-1. [ ] 徹底刪除 calendar → `#/market`「自行加入」貼 `https://github.com/Lodiance/Jarvis_Plugin_Calendar`、tag 填 `v0.4.1` →
+1. [ ] 徹底刪除 calendar → `#/market`「自行加入」貼 `https://github.com/Lodiance/Jarvis_Plugin_Calendar`、tag 填 `v0.4.2` →
        走到填帳號密碼那一步時按「取消安裝」→ `plugins/.staging` 是空的，`docker ps -a`、`docker images` 沒有 calendar，「已安裝」沒有它。
 2. [ ] StartedAt 沒變。
 
 ## 收尾
 
-- [ ] 決定要不要留著正式使用。要留的話，用 A 段的流程從官方目錄裝 0.4.1，服務選「用已經部署的」。
+- [ ] 決定要不要留著正式使用。要留的話，用 A 段的流程從官方目錄裝 0.4.2，服務選「用已經部署的」。
 - [ ] 把「紀錄」整理好交給 Claude：它會轉給 Jarvis 的 `dashboard-b3` session（文件沒寫到的行為，Jarvis 會先補文件再回覆），calendar 自己的問題記進 HANDOFF。
 
 ## 紀錄
 
 | 步驟 | 預期 | 實際 | 誰的問題（calendar／Jarvis／文件） |
 |---|---|---|---|
+| E.2 | 照網址就能加入 | 範例 `<nas>.<tailnet>` 被照字面打成 `nas.tailnet`，iPhone 只說 SSL 連線失敗；改成真的主機名稱後通過，進階設定自動帶出 | 文件／Jarvis（已轉，建議部署畫面給可複製的網址） |
+| E.3 | 只有一本「行事曆」 | 通過 | — |
+| E.7 | 提示「行程在別處被改過」，顯示 iPhone 的版本 | Jarvis 送出直接蓋掉 iPhone 的修改 | calendar：`update` 的 `If-Match` 用的是送出當下才讀到的 etag，不是打開表單時的 |
+| B（月曆） | 切換日子流暢 | 換日子有點卡 | calendar（查詢機制要重新規劃）＋ Jarvis（已問 `calendar` 元件能否前端切換） |
+| A.8 | — | 時區應該是下拉選單 | calendar（設定表單是 `calendar.settings` 畫的；已問 Jarvis `select` 能否搜尋） |
+| A.5 | — | 填帳號密碼時存一欄會清掉另外兩欄的輸入 | Jarvis（已轉） |
+| A.2 | — | 安裝／更新的審核畫面功能和權限混在一起，看不出新增了什麼 | Jarvis（已轉） |
+| E（其他） | — | iPhone 上其他行事曆（不是 Radicale 的）不會出現在 nas | calendar（設計問題，待使用者決定） |
 | | | | |

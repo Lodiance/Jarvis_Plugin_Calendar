@@ -1,6 +1,6 @@
 {
   "id": "calendar",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "spec": "0.5",
   "permissions": { "network": true, "secrets": ["caldav_url", "caldav_user", "caldav_password"], "wiki": false },
   "services": {
@@ -50,14 +50,14 @@
     },
     {
       "name": "calendar.update", "risk": "internal",
-      "description": "修改一個行程，只改有傳的欄位，其他保持原樣。uid 必填（從 calendar.list 取得）；其他欄位和 calendar.create 相同，location 或 notes 傳空字串會清除。只改 start 或 allday 時，end 會重設成預設值，所以要保留長度就一起傳 end。重複行程不能修改，會回錯誤。不能把行程搬到別的行事曆。",
-      "input": { "uid": "string", "title": "string", "start": "string", "end": "string", "allday": "boolean", "location": "string", "notes": "string" },
+      "description": "修改一個行程，只改有傳的欄位，其他保持原樣。uid 必填（從 calendar.list 取得）；其他欄位和 calendar.create 相同，location 或 notes 傳空字串會清除。只改 start 或 allday 時，end 會重設成預設值，所以要保留長度就一起傳 end。重複行程不能修改，會回錯誤。不能把行程搬到別的行事曆。etag 選填，通常不用傳：給了的話，行程在那之後被別處改過就不寫入，改回傳最新的版本（result.conflict 為 true）。",
+      "input": { "uid": "string", "etag": "string", "title": "string", "start": "string", "end": "string", "allday": "boolean", "location": "string", "notes": "string" },
       "examples": [{ "uid": "example", "title": "改名" }]
     },
     {
       "name": "calendar.delete", "risk": "internal",
-      "description": "刪除一個行程。uid 必填（從 calendar.list 取得）。重複行程不能刪除，會回錯誤。",
-      "input": { "uid": "string" },
+      "description": "刪除一個行程。uid 必填（從 calendar.list 取得）。重複行程不能刪除，會回錯誤。etag 選填，和 calendar.update 相同。",
+      "input": { "uid": "string", "etag": "string" },
       "examples": [{ "uid": "example" }]
     },
     {

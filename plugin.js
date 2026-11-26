@@ -29,6 +29,7 @@ function str(v, max, name) {
   return s;
 }
 const validTz = tz => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
+const addMonths = (ym, n) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + n)).toISOString().slice(0, 7);
 const pick = (cals, want) => want && cals.find(c => c.name === want || c.href === want || new URL(c.href).pathname === want);
 
 // Local form/AI times → what caldav.js writes. All-day `end` comes in as the last day (inclusive) and goes out
@@ -64,12 +65,43 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     return (typeof t === 'string' && validTz(t) && t) || cals.find(k => k.timezone)?.timezone || 'Europe/London';
   };
 
+  // §11 快取: events by (calendar, time zone, month), reused while the calendar's ctag hasn't moved. Every request
+  // still lists the calendars (one PROPFIND), so a change from the iPhone or our own write shows up on the next one.
+  // Calendars without a ctag are fetched every time. Promises are cached so a prefetch and a request share one REPORT.
+  const cache = new Map();
+  const CACHE_MAX = 48;
+  function monthEvents(cal, c, ym, tz) {
+    const fetchMonth = () => fetchEvents(cal, c, zonedToUtc(ym + '-01', tz), zonedToUtc(addMonths(ym, 1) + '-01', tz), tz);
+    if (!cal.version) return fetchMonth();
+    const key = [c.url, c.user, cal.href, tz, ym].join('\n');
+    const hit = cache.get(key);
+    cache.delete(key);
+    if (hit?.version === cal.version) { cache.set(key, hit); return hit.events; }
+    const entry = { version: cal.version, events: fetchMonth() };
+    entry.events.catch(() => { if (cache.get(key) === entry) cache.delete(key); });
+    cache.set(key, entry);
+    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+    return entry.events;
+  }
+  // Months ('YYYY-MM' in tz) that [from, to) touches.
+  function monthsOf(from, to, tz) {
+    const out = [], last = localTime(new Date(Math.max(+from, +to - 1)), tz).slice(0, 7);
+    for (let m = localTime(from, tz).slice(0, 7); m <= last; m = addMonths(m, 1)) out.push(m);
+    return out;
+  }
+
   // Every calendar's events overlapping [from, to) in the display time zone (§2 時區).
   async function load(c, from, to) {
     const cals = await listCalendars(c);
-    const tz = tzOf(cals);
-    const lists = await Promise.all(cals.map(k => fetchEvents(k, c, from(tz), to(tz), tz)));
-    const events = lists.flat().filter(e => e.start < to(tz) && (e.end > from(tz) || +e.end === +e.start && e.start >= from(tz)));
+    const tz = tzOf(cals), f = from(tz), t = to(tz);
+    const lists = await Promise.all(cals.flatMap(k => monthsOf(f, t, tz).map(m => monthEvents(k, c, m, tz))));
+    const seen = new Set(); // an event spanning two months comes back in both
+    const events = lists.flat().filter(e => {
+      const id = `${e.calendar}\n${e.uid}\n${+e.start}`;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return e.start < t && (e.end > f || +e.end === +e.start && e.start >= f);
+    });
     return { cals, tz, events };
   }
 
@@ -93,6 +125,9 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     const ev = { ...parseEvents(hit.ics, tz)[0], calendar: hit.cal.name };
     return { result: { conflict: true, uid }, view: eventView(ev, { now: clock(), tz }), notice: '行程在別處被改過，已重新載入' };
   }
+  // The form and the event view carry the ETag they were drawn from, so a change made elsewhere while the user
+  // was looking (e.g. on the iPhone) is caught here, not just one between our own read and write. AI calls send none.
+  const changedSince = (etag, hit) => typeof etag === 'string' && etag !== '' && etag !== hit.etag;
   const on412 = (c, uid) => e => { if (e instanceof CalDavError && e.status === 412) return conflict(c, uid); throw e; };
 
   // §9: after a write, back to that day's month view with a notice.
@@ -132,10 +167,12 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       m ??= d?.slice(0, 7);
       const ym = tz => m ?? localTime(now, tz).slice(0, 7);
       const first = tz => zonedToUtc(ym(tz) + '-01', tz);
-      const next = tz => zonedToUtc(new Date(Date.UTC(+ym(tz).slice(0, 4), +ym(tz).slice(5, 7))).toISOString().slice(0, 10), tz);
-      const { tz, events } = await load(c, first, next);
+      const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
+      const { cals, tz, events } = await load(c, first, next);
       const view = monthView(events, { now, tz, month: m, date: d });
       const shown = view.children[1].children[0];
+      // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
+      for (const k of cals.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, c, addMonths(ym(tz), n), tz).catch(() => {});
       return { result: { month: shown.month, date: shown.selected, events: events.length }, view };
     },
 
@@ -157,8 +194,8 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     async 'calendar.form'({ date, uid } = {}, secrets) {
       const c = need(secrets);
       if (uid) {
-        const { tz, ev } = await target(c, uid);
-        return { result: { uid, title: ev.title }, view: formView({ ev, tz }) };
+        const { tz, hit, ev } = await target(c, uid);
+        return { result: { uid, title: ev.title }, view: formView({ ev, tz, etag: hit.etag }) };
       }
       const cals = await listCalendars(c);
       const tz = tzOf(cals);
@@ -187,6 +224,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     async 'calendar.update'(input = {}, secrets) {
       const c = need(secrets), now = clock();
       const { tz, hit, ev } = await target(c, input.uid);
+      if (changedSince(input.etag, hit)) return conflict(c, ev.uid);
       const f = { title: str(input.title, 200, 'title'), location: str(input.location, 200, 'location'), notes: str(input.notes, 4000, 'notes') };
       if (f.title === '') throw new Error('標題不能是空的');
       const s = arg(input.start, WHEN, 'start'), e = arg(input.end, WHEN, 'end');
@@ -203,9 +241,10 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       return after(secrets, f.times ? dayOf(f.times, tz) : localTime(ev.start, tz).slice(0, 10), `已更新「${f.title ?? ev.title}」`, { uid: ev.uid });
     },
 
-    async 'calendar.delete'({ uid } = {}, secrets) {
+    async 'calendar.delete'({ uid, etag } = {}, secrets) {
       const c = need(secrets);
       const { tz, hit, ev } = await target(c, uid);
+      if (changedSince(etag, hit)) return conflict(c, ev.uid);
       const done = await deleteEvent(hit.href, c, hit.etag).then(() => null, on412(c, ev.uid));
       if (done) return done;
       return after(secrets, localTime(ev.start, tz).slice(0, 10), `已刪除「${ev.title}」`, { uid: ev.uid, deleted: true });

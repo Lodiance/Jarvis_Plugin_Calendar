@@ -29,8 +29,8 @@ const PROPFIND = `<?xml version="1.0"?>
 BEGIN:VTIMEZONE&#13;
 TZID:Asia/Taipei&#13;
 END:VTIMEZONE&#13;
-END:VCALENDAR</C:calendar-timezone></prop></propstat></response>
-  <response><href>/alice/work%20cal/</href><propstat><prop><displayname/><resourcetype><collection/><C:calendar/></resourcetype></prop></propstat>
+END:VCALENDAR</C:calendar-timezone><CS:getctag xmlns:CS="http://calendarserver.org/ns/">"ctag-1"</CS:getctag></prop></propstat></response>
+  <response><href>/alice/work%20cal/</href><propstat><prop><displayname/><resourcetype><collection/><C:calendar/></resourcetype><sync-token>http://radicale.org/ns/sync/7</sync-token></prop></propstat>
     <propstat><prop><C:calendar-timezone/></prop><status>HTTP/1.1 404 Not Found</status></propstat></response>
 </multistatus>`;
 
@@ -72,8 +72,8 @@ test('PROPFIND lists only calendar collections, with names and time zone', async
   assert.equal(req.method, 'PROPFIND');
   assert.equal(req.headers.depth, '1');
   assert.deepEqual(cals, [
-    { href: `${url}home/`, name: 'Home & Family', timezone: 'Asia/Taipei' },
-    { href: `${url}work%20cal/`, name: 'work cal', timezone: undefined },
+    { href: `${url}home/`, name: 'Home & Family', timezone: 'Asia/Taipei', version: '"ctag-1"' },
+    { href: `${url}work%20cal/`, name: 'work cal', timezone: undefined, version: 'http://radicale.org/ns/sync/7' },
   ]);
 });
 
