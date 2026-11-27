@@ -20,6 +20,9 @@ const ICLOUD = 'https://caldav.icloud.com/';
 const ICLOUD_AUTH = 'iCloud 的 Apple ID 或 App 專用密碼不對，到 Jarvis 市集頁的「已安裝」更新「Apple ID」和「App 專用密碼」';
 // The host gives each request 8 s; Radicale's own timeout is 6 s. Other sources get this long, then last time's.
 const EXTERNAL_BUDGET_MS = 4000;
+// decisions/0004 (user, 2026-11-28): sync each account every 5 minutes, or on 更新; presses within 5 s of a finished
+// sync are answered from the snapshot. The card comes every 300 s (manifest ttl): the slack keeps it from just missing.
+const SYNC_MS = 5 * 60e3, SYNC_SLACK_MS = 20e3, COOLDOWN_MS = 5e3, RETRY_MS = 60e3;
 
 const DAY = /^\d{4}-\d\d-\d\d$/, WHEN = /^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/, MONTH = /^\d{4}-\d\d$/;
 function arg(v, re, name) {
@@ -78,7 +81,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
   // A reader is one calendar from any source: { key, name, version, kind: radicale|icloud|ics, stale?, fetch(from, to, tz) }.
   // `key` stays in memory only (a feed's key holds its secret address).
   const caldavReader = (cal, c, kind) => ({
-    key: [kind, c.url, c.user, cal.href].join('\n'), name: cal.name, version: cal.version, kind,
+    key: [kind, c.url, c.user, cal.href].join('\n'), name: cal.name, version: cal.version, kind, cal,
     fetch: (f, t, tz) => fetchEvents(cal, c, f, t, tz),
   });
   const homes = new Map(); // Apple ID → calendar home: finding it costs two round trips
@@ -88,57 +91,119 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     const at = { ...c, url: home };
     try { return (await listCalendars(at)).map(k => caldavReader(k, at, 'icloud')); } catch (e) { homes.delete(c.user); throw e; }
   }
-  // iCloud is a round trip over the internet, Radicale one on the LAN. Clicking from day to day shouldn't wait for
-  // iCloud each time: answer with the last list (and so the cached months) and check it again in the background;
-  // a change shows up on the next request. Keyed with the password so a new one is tried at once. A failed check
-  // drops the list, so the next request asks while it waits and says what went wrong.
-  const listings = new Map(); // Apple ID + password → { readers, checking }
-  async function icloudReaders(c, force) {
-    const key = c.user + '\n' + c.password;
-    const ask = () => icloudList(c).then(readers => { listings.set(key, { readers }); trim(listings, 4); return readers; },
-      e => { listings.delete(key); throw e; });
-    const hit = listings.get(key);
-    if (!hit || force) return ask();
-    hit.checking ??= ask().catch(() => {});
-    return hit.readers;
+
+  // decisions/0004: one snapshot per CalDAV account (Radicale, iCloud): its calendars and every month read so far.
+  // Requests read the snapshot and never wait for the network, except for a month or an account not read yet
+  // (the first open after a restart). A snapshot older than SYNC_MS is synced in the background by the request that
+  // finds it so; the 更新 button syncs now. One sync per account at a time: a request arriving meanwhile shares it,
+  // and a press within COOLDOWN_MS of the last finished sync (of any kind) is answered from the snapshot without asking.
+  // Keyed with the password, so new credentials start a fresh snapshot.
+  const snaps = new Map();   // id → { readers, at (last finished sync), triedAt, error }
+  const running = new Map(); // id → { p, force }
+  const radicaleSource = c => ({ id: ['radicale', c.url, c.user, c.password].join('\n'),
+    list: () => listCalendars(c).then(cals => cals.map(k => caldavReader(k, c, 'radicale'))) });
+  const icloudSource = c => ({ id: ['icloud', c.user, c.password].join('\n'), list: () => icloudList(c) });
+
+  // List the calendars; a calendar whose version moved (or has none, or all of them when forced) gets its months
+  // read again. The new list replaces the old only once they're in, so a request meanwhile sees a whole snapshot.
+  async function syncSource({ id, list }, force) {
+    const prev = snaps.get(id);
+    const next = await list();
+    const fills = await Promise.all(next.flatMap(r => {
+      const old = prev?.readers.find(o => o.key === r.key);
+      if (!force && old && r.version && old.version === r.version) return [];
+      return monthsCached(r.key).map(({ tz, ym }) => fillMonth(r, ym, tz));
+    }));
+    for (const [key, entry] of fills) keep(key, entry);
+    const now = +clock();
+    snaps.set(id, { readers: next, at: now, triedAt: now, error: null });
+    trim(snaps, 8);
+    return next;
+  }
+  // `chain`: start after the one running (a write needs a list made after it), instead of sharing it.
+  function startSync(src, { force = false, chain = false } = {}) {
+    const cur = running.get(src.id);
+    if (cur && !chain && (cur.force || !force)) return cur.p;
+    const p = (cur ? cur.p.catch(() => {}) : Promise.resolve()).then(() => syncSource(src, force)).catch(e => {
+      const s = snaps.get(src.id);
+      // Wrong credentials: drop it, so the next request asks while it waits and says so.
+      if (e instanceof CalDavError && e.status === 401) snaps.delete(src.id);
+      else if (s) { s.error = e; s.triedAt = +clock(); }
+      throw e;
+    }).finally(() => { if (running.get(src.id)?.p === p) running.delete(src.id); });
+    running.set(src.id, { p, force });
+    return p;
+  }
+  // { readers, error }: `error` says the snapshot is older than it should be because the last sync failed.
+  // `wait` (the card, refreshed by the host every 5 minutes with nobody waiting on it): a due sync is awaited.
+  async function readersOf(src, { force = false, wait = false } = {}) {
+    const snap = snaps.get(src.id), now = +clock();
+    if (!snap) return { readers: await startSync(src, { force }) };
+    const settled = p => p.then(readers => ({ readers }), e => {
+      if (e instanceof CalDavError && e.status === 401) throw e;
+      return { readers: snap.readers, error: e };
+    });
+    if (force) return now - snap.at < COOLDOWN_MS && !running.has(src.id) ? { readers: snap.readers } : settled(startSync(src, { force }));
+    const due = now - snap.at >= SYNC_MS - SYNC_SLACK_MS && now - snap.triedAt >= (snap.error ? RETRY_MS : 0);
+    if (due && wait) return settled(startSync(src));
+    if (due) startSync(src).catch(() => {});
+    return { readers: snap.readers, error: snap.error };
+  }
+  async function icloudReaders(c, opts) {
+    const { readers, error } = await readersOf(icloudSource(c), opts);
+    return { readers, stale: error ? ['iCloud 暫時連不到，顯示的是上次的資料'] : [] };
   }
   const feeds = feedStore(dataDir, clock);
-  async function feedReaders(url, force) {
+  async function feedReaders(url, { force } = {}) {
     const f = await feeds.get(url, { force });
-    return [{ key: 'ics\n' + url, name: f.name, version: f.version, kind: 'ics', stale: !!f.error,
-      fetch: async (from, to, tz) => occurrences(f.comps, from, to, tz).map(e => ({ ...e, calendar: f.name })) }];
+    return { stale: f.error ? [`「${f.name}」暫時連不到，顯示的是上次的資料`] : [], readers: [{ key: 'ics\n' + url, name: f.name, version: f.version, kind: 'ics',
+      fetch: async (from, to, tz) => occurrences(f.comps, from, to, tz).map(e => ({ ...e, calendar: f.name })) }] };
   }
   // decisions/0003: the read-only sources this request's secrets name. They never fail a request.
-  // `force` (the 更新 button): ask every source now instead of answering with what we have.
-  function externals(s = {}, force = false) {
+  // `opts` ({ force, wait }, readersOf): the 更新 button asks every source now; the card waits for a due sync.
+  // readers() → { readers, stale: [note text] }.
+  function externals(s = {}, opts = {}) {
     const out = [];
     if (s.icloud_user && s.icloud_password) {
       const c = { url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' };
-      out.push({ id: 'icloud\n' + c.user, kind: 'icloud', readers: () => icloudReaders(c, force) });
+      out.push({ id: 'icloud\n' + c.user, kind: 'icloud', readers: () => icloudReaders(c, opts) });
     }
-    for (const url of feedUrls(s.ics_urls).filter(validFeedUrl)) out.push({ id: 'ics\n' + url, kind: 'ics', readers: () => feedReaders(url, force) });
+    for (const url of feedUrls(s.ics_urls).filter(validFeedUrl)) out.push({ id: 'ics\n' + url, kind: 'ics', readers: () => feedReaders(url, opts) });
     return out;
   }
 
-  // §2 快取: events by (calendar, time zone, month), reused while the calendar's version (ctag, or a feed's hash)
-  // hasn't moved. Every request still lists the calendars (one PROPFIND), so a change from the iPhone or our own
-  // write shows up on the next one. Calendars without a version are fetched every time. Promises are cached so a
-  // prefetch and a request share one REPORT.
+  // §2 快取: events by (calendar, time zone, month), kept while the calendar's version (ctag, or a feed's hash) is
+  // the one in the snapshot. A sync fills in new versions before the snapshot moves to them (syncSource), so a
+  // request finds them here; only a month never read waits for its REPORT. Promises are cached so a prefetch and a
+  // request share one; `list` is the result once in, for lookups that must not wait (cachedEvent).
   const cache = new Map();
   const CACHE_MAX = 96;
-  function monthEvents(r, ym, tz) {
+  const monthKey = (r, ym, tz) => [r.key, tz, ym].join('\n');
+  const readMonth = (r, ym, tz) => {
     const tag = { source: r.kind, readonly: r.kind !== 'radicale' };
-    const fetchMonth = () => r.fetch(zonedToUtc(ym + '-01', tz), zonedToUtc(addMonths(ym, 1) + '-01', tz), tz).then(l => l.map(e => ({ ...e, ...tag })));
-    if (!r.version) return fetchMonth();
-    const key = [r.key, tz, ym].join('\n');
-    const hit = cache.get(key);
-    cache.delete(key);
-    if (hit?.version === r.version) { cache.set(key, hit); return hit.events; }
-    const entry = { version: r.version, events: fetchMonth() };
-    entry.events.catch(() => { if (cache.get(key) === entry) cache.delete(key); });
-    cache.set(key, entry);
-    trim(cache, CACHE_MAX);
+    return r.fetch(zonedToUtc(ym + '-01', tz), zonedToUtc(addMonths(ym, 1) + '-01', tz), tz).then(l => l.map(e => ({ ...e, ...tag })));
+  };
+  const keep = (key, entry) => { cache.delete(key); cache.set(key, entry); trim(cache, CACHE_MAX); };
+  function monthEvents(r, ym, tz) {
+    const key = monthKey(r, ym, tz), hit = cache.get(key);
+    if (hit && hit.version === r.version) { keep(key, hit); return hit.events; }
+    const entry = { rkey: r.key, tz, ym, version: r.version, events: readMonth(r, ym, tz) };
+    entry.events.then(l => { entry.list = l; }, () => { if (cache.get(key) === entry) cache.delete(key); });
+    keep(key, entry);
     return entry.events;
+  }
+  const monthsCached = rkey => [...cache.values()].filter(e => e.rkey === rkey);
+  // A sync's read of a month it already has. Put in place with the new list (syncSource), not before: until then
+  // requests still use the old list and its versions.
+  async function fillMonth(r, ym, tz) {
+    const list = await readMonth(r, ym, tz);
+    return [monthKey(r, ym, tz), { rkey: r.key, tz, ym, version: r.version, events: Promise.resolve(list), list }];
+  }
+  // The event behind `uid` in Radicale's snapshot (the edit form opens without asking), or null.
+  function cachedEvent(readers, uid) {
+    const keys = new Set(readers.map(r => r.key));
+    for (const e of cache.values()) if (keys.has(e.rkey)) { const hit = e.list?.find(x => x.uid === uid); if (hit) return hit; }
+    return null;
   }
 
   // One external source within the time left. Slow: last time's events for the same window, and the fetch goes on
@@ -152,7 +217,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
       lastGood.delete(key); lastGood.set(key, r.v.events); trim(lastGood, 64);
       for (const e of r.v.events) external.set(e.uid, x.kind);
       trim(external, 5000);
-      return { ...r.v, notes: r.v.readers.filter(k => k.stale).map(k => ({ tone: 'muted', text: `「${k.name}」暫時連不到，顯示的是上次的資料` })) };
+      return { ...r.v, notes: r.v.stale.map(text => ({ tone: 'muted', text })) };
     }
     if (r.e instanceof CalDavError && r.e.status === 401) return { events: [], readers: [], notes: [{ tone: 'warn', text: ICLOUD_AUTH }] };
     const prev = lastGood.get(key);
@@ -171,18 +236,19 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
 
   // Every calendar's events overlapping [from, to) in the display time zone (§2 時區), Radicale's and the read-only
   // sources' together. `cals` are Radicale's (the ones we write to); `notes` say which other source is missing.
-  async function load(c, from, to, secrets, force = false) {
-    if (force) cache.clear();
-    const exts = externals(secrets, force);
+  // `opts` ({ force, wait }): see readersOf. Without them, nothing here touches the network once the months are in.
+  async function load(c, from, to, secrets, opts = {}) {
+    const exts = externals(secrets, opts);
     const deadline = Date.now() + budget;
-    const extReaders = exts.map(x => x.readers()); // start now, alongside Radicale's PROPFIND
+    const extReaders = exts.map(x => x.readers()); // start now, alongside Radicale's
     for (const p of extReaders) p.catch(() => {});
-    const cals = await listCalendars(c);
+    const { readers: own, error } = await readersOf(radicaleSource(c), opts);
+    const cals = own.map(r => r.cal);
     const tz = tzOf(cals), f = from(tz), t = to(tz), months = monthsOf(f, t, tz);
     const read = rs => Promise.all(rs.flatMap(r => months.map(m => monthEvents(r, m, tz)))).then(l => l.flat());
-    const own = cals.map(k => caldavReader(k, c, 'radicale'));
     const [mine, ...others] = await Promise.all([read(own), ...exts.map((x, i) =>
-      settle(x, extReaders[i].then(async readers => ({ readers, events: await read(readers) })), deadline, [tz, +f, +t].join('\n')))]);
+      settle(x, extReaders[i].then(async v => ({ ...v, events: await read(v.readers) })), deadline, [tz, +f, +t].join('\n')))]);
+    const ownNotes = error ? [{ tone: 'muted', text: 'Radicale 暫時連不到，顯示的是上次的資料' }] : [];
     // An event spanning two months comes back in both, and one event can sit in two sources (an invitation in
     // iCloud and in Radicale): one copy each, Radicale's first since it's the one we can edit.
     const seen = new Set();
@@ -192,8 +258,10 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
       seen.add(id);
       return e.start < t && (e.end > f || +e.end === +e.start && e.start >= f);
     });
-    return { cals, tz, events, notes: others.flatMap(o => o.notes), readers: [...own, ...others.flatMap(o => o.readers)] };
+    return { cals, tz, events, notes: [...ownNotes, ...others.flatMap(o => o.notes)], readers: [...own, ...others.flatMap(o => o.readers)] };
   }
+  // Radicale's calendars from the snapshot, for the form, settings and writes.
+  const calsOf = async c => (await readersOf(radicaleSource(c))).readers.map(r => r.cal);
 
   // The stored, non-recurring event behind `uid`, ready to edit.
   async function target(c, uid) {
@@ -221,14 +289,16 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
   const changedSince = (etag, hit) => typeof etag === 'string' && etag !== '' && etag !== hit.etag;
   const on412 = (c, uid) => e => { if (e instanceof CalDavError && e.status === 412) return conflict(c, uid); throw e; };
 
-  // §9: after a write, back to that day's month view with a notice.
+  // §9: after a write, back to that day's month view with a notice. Our own write is the one change we know of:
+  // sync Radicale now (after any sync already running, which may have listed before the write) so it shows.
   async function after(secrets, day, notice, result) {
+    await startSync(radicaleSource(need(secrets)), { chain: true }).catch(() => {});
     const { view } = await tools['calendar.month']({ date: day }, secrets);
     return { result, view, notice };
   }
   const dayOf = (times, tz) => (times.allday ? times.start : localTime(times.start, tz).slice(0, 10));
 
-  async function month({ month, date } = {}, secrets, force = false) {
+  async function month({ month, date } = {}, secrets, opts = {}) {
     const c = need(secrets), now = clock();
     let m = arg(month, MONTH, 'month');
     const d = arg(date, DAY, 'date');
@@ -236,11 +306,11 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     const ym = tz => m ?? localTime(now, tz).slice(0, 7);
     const first = tz => zonedToUtc(ym(tz) + '-01', tz);
     const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
-    const { readers, tz, events, notes } = await load(c, first, next, secrets, force);
+    const { readers, tz, events, notes } = await load(c, first, next, secrets, opts);
     const view = monthView(events, { now, tz, month: m, date: d, notes });
     const shown = view.children[1];
     // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
-    for (const k of readers.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
+    for (const k of readers) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
     return { result: { month: shown.month, date: shown.selected, events: events.length }, view, notes };
   }
 
@@ -277,7 +347,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     // The 更新 button: every source read again, no cache. Within the same budget; a source that misses it says so
     // under the month as usual, and its fetch goes on for the next request.
     async 'calendar.sync'(input, secrets) {
-      const { result, view, notes } = await month(input, secrets, true);
+      const { result, view, notes } = await month(input, secrets, { force: true });
       return { result: { ...result, synced: !notes.length }, view, notice: notes.length ? '有些行事曆這次沒讀到，看月曆下方的說明' : '已重新讀取所有行事曆',
         refresh: true }; // the card too (host 0.5+, ignored before)
     },
@@ -301,10 +371,20 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     async 'calendar.form'({ date, uid } = {}, secrets) {
       const c = need(secrets);
       if (uid) {
-        const { tz, hit, ev } = await target(c, uid);
-        return { result: { uid, title: ev.title }, view: formView({ ev, tz, etag: hit.etag }) };
+        // From the snapshot: opening the form must not wait. Saving checks the ETag, so a change made on the
+        // iPhone since the last sync is caught there (§2 寫入) instead of being overwritten.
+        if (typeof uid !== 'string') throw new Error('uid 必填');
+        const own = (await readersOf(radicaleSource(c))).readers;
+        const ev = cachedEvent(own, uid);
+        if (ev) {
+          if (ev.recurring) throw new Error(RECURRING);
+          const tz = tzOf(own.map(r => r.cal));
+          return { result: { uid, title: ev.title }, view: formView({ ev, tz, etag: ev.etag }) };
+        }
+        const { tz, hit, ev: found } = await target(c, uid); // not read yet (another month, or the AI): ask
+        return { result: { uid, title: found.title }, view: formView({ ev: found, tz, etag: hit.etag }) };
       }
-      const cals = await listCalendars(c);
+      const cals = await calsOf(c);
       const tz = tzOf(cals);
       const d = arg(date, DAY, 'date') ?? localTime(clock(), tz).slice(0, 10);
       return { result: { date: d }, view: formView({ date: d, tz, cals, calendar: pick(cals, settings().calendar)?.name }) };
@@ -316,7 +396,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
       if (!title) throw new Error('title 必填');
       const start = arg(input.start, WHEN, 'start');
       if (!start) throw new Error('start 必填');
-      const cals = await listCalendars(c);
+      const cals = await calsOf(c);
       if (!cals.length) throw new Error('Radicale 上沒有行事曆');
       const tz = tzOf(cals);
       const cal = input.calendar ? pick(cals, input.calendar) : pick(cals, settings().calendar) || cals[0];
@@ -362,7 +442,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
       const s = settings();
       if (['timezone', 'days', 'calendar'].every(k => input[k] === undefined)) {
         const c = creds(secrets);
-        const cals = c ? await listCalendars(c).catch(() => []) : [];
+        const cals = c ? await calsOf(c).catch(() => []) : [];
         return { result: s, view: settingsView({ settings: s, days: daysOf(s), cals }) };
       }
       if (input.timezone !== undefined) {
@@ -400,7 +480,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     if (!s.icloud_user) return { ok: false, error: '有填 App 專用密碼，也要填 Apple ID', field: 'icloud_user' };
     if (!s.icloud_password) return { ok: false, error: '有填 Apple ID，也要填 App 專用密碼', field: 'icloud_password' };
     try {
-      await icloudReaders({ url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' }, true);
+      await icloudList({ url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' }); // a real test, not the snapshot
       return { ok: true };
     } catch (e) {
       if (!(e instanceof CalDavError)) throw e;
@@ -447,7 +527,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
           const { tz, events, notes } = await load(c,
             tz => zonedToUtc(localTime(now, tz).slice(0, 10), tz),
             tz => { let d = localTime(now, tz).slice(0, 10); for (let i = 0; i < days; i++) d = nextDay(d); return zonedToUtc(d, tz); },
-            secrets);
+            secrets, { wait: true });
           return { updated_at: now.toISOString(), view: upcomingView(events, { now, tz, days, notes }) };
         } catch (e) {
           if (e instanceof CalDavError && e.status === 401) return callout('error', 'Radicale 帳號或密碼錯誤，到 Jarvis 市集頁的「已安裝」更新「帳號」和「密碼」');

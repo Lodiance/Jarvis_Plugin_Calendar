@@ -1,6 +1,6 @@
 {
   "id": "calendar",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "spec": "0.6",
   "permissions": {
     "network": true,

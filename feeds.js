@@ -9,6 +9,7 @@ import { parseComponents } from './caldav.js';
 
 export const FRESH_MS = 15 * 60e3; // re-fetch after this long
 const RETRY_MS = 60e3;             // after a failure, wait this long before trying again
+const COOLDOWN_MS = 5e3;           // the 更新 button, pressed again this soon after a fetch
 const MAX_BYTES = 20 * 1024 * 1024;
 
 // The secret holds several addresses separated by spaces, newlines or commas. The host's field is one line and a
@@ -98,13 +99,14 @@ export function feedStore(dataDir, clock = () => new Date()) {
   return {
     // { name, version, comps, error } for `url`. A stale copy comes back at once while a fresh one is fetched;
     // `error` says the last try failed. Waits only for a feed with no copy yet, and rejects (FeedError) when that fails.
-    // `force` (the 更新 button) fetches now and waits; on failure the copy comes back with `error` set.
+    // `force` (the 更新 button) fetches now and waits; on failure the copy comes back with `error` set. A press
+    // within COOLDOWN_MS of the last fetch gets the copy (decisions/0004: presses in a row ask once).
     async get(url, { force = false } = {}) {
       const id = sha(toHttp(url)).slice(0, 32);
       if (!mem.has(id)) { const disk = fromDisk(id); if (disk) mem.set(id, disk); }
       const entry = mem.get(id);
       if (!entry) return start(id, url);
-      if (force) return start(id, url).catch(() => mem.get(id));
+      if (force && (inflight.has(id) || +clock() - (entry.triedAt ?? 0) >= COOLDOWN_MS)) return start(id, url).catch(() => mem.get(id));
       const now = +clock();
       const due = now - (entry.fetchedAt ?? 0) > FRESH_MS && now - (entry.triedAt ?? 0) > (entry.error ? RETRY_MS : 0);
       if (due) start(id, url).catch(() => {});

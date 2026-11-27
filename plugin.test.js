@@ -56,7 +56,9 @@ const report = body => {
   return multistatus(hits.map(([h, r]) => `<response><href>${h}</href><propstat><prop><getetag>${r.etag}</getetag>` +
     `<C:calendar-data><![CDATA[${r.ics}]]></C:calendar-data></prop></propstat></response>`).join(''));
 };
+let radicaleDown = false;
 function radicaleHandler(req, res, body) {
+  if (radicaleDown) return res.writeHead(503).end();
   if (req.headers.authorization !== 'Basic ' + Buffer.from('u:pw').toString('base64')) return res.writeHead(401).end();
   const cur = store.get(req.url);
   if ((req.method === 'PUT' || req.method === 'DELETE') && sabotage && cur) {
@@ -317,27 +319,78 @@ test('changed on the iPhone while the form or the event was open → conflict, t
   assert.equal((await tools['calendar.update']({ uid: 'standup', title: 'AI 改的' })).notice, '已更新「AI 改的」');
 });
 
-test('month cache: same ctag → no REPORT; a change elsewhere shows on the next request; neighbours prefetched', async () => {
-  await new Promise(r => setTimeout(r, 100)); // earlier tests' background prefetches land here otherwise
-  log.length = 0;
-  const { tools } = plugin();
-  await tools['calendar.month']({ date: '2026-11-16' });
-  const reports = () => log.filter(m => m === 'REPORT').length;
-  // November, then October and December in the background (real HTTP, so wait for them).
-  for (let i = 0; i < 100 && reports() < 3; i++) await new Promise(r => setTimeout(r, 10));
-  assert.equal(reports(), 3);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A plugin whose clock the test moves (decisions/0004 counts minutes).
+const timed = (opts = {}) => {
+  const clock = { t: +now };
+  const p = app(() => new Date(clock.t), appDir, opts);
+  return { clock, cards: { upcoming: () => p.cards.upcoming(secrets) },
+    tools: Object.fromEntries(Object.entries(p.tools).map(([k, f]) => [k, input => f(input, secrets)])) };
+};
+const count = m => log.filter(x => x === m).length;
 
+test('snapshot: after the first read nothing asks Radicale; a change elsewhere shows within 5 minutes or on 更新', async () => {
+  await sleep(100); // earlier tests' background prefetches land here otherwise
+  log.length = 0;
+  const { clock, tools } = timed();
+  await tools['calendar.month']({ date: '2026-11-16' });
+  // November, then October and December in the background (real HTTP, so wait for them).
+  for (let i = 0; i < 100 && count('REPORT') < 3; i++) await sleep(10);
+  assert.deepEqual([count('PROPFIND'), count('REPORT')], [1, 3]);
+
+  // Days, an event, both forms, the AI's list: all from the snapshot.
   log.length = 0;
   for (const date of ['2026-11-17', '2026-11-20']) await tools['calendar.month']({ date });
-  await tools['calendar.list']({ from: '2026-12-01', to: '2026-12-31' }); // prefetched
-  await new Promise(r => setTimeout(r, 50)); // room for a stray background REPORT to show up
-  assert.deepEqual([...new Set(log)], ['PROPFIND']); // only "has anything changed?"
+  await tools['calendar.event']({ uid: 'standup', start: '2026-11-16T10:00' });
+  const form = (await tools['calendar.form']({ uid: 'standup' })).view;
+  assert.equal(form.children[0].value, '站會');
+  await tools['calendar.form']({ date: '2026-11-20' });
+  await tools['calendar.list']({ from: '2026-12-01', to: '2026-12-31' });
+  await sleep(50);
+  assert.deepEqual(log, []);
 
   editElsewhere('standup', 'iPhone 改的');
+  const title = async () => (await tools['calendar.list']({ from: '2026-11-16' })).result[0].title;
+  clock.t += 4 * 60e3;
+  assert.equal(await title(), '站會');
+  assert.deepEqual(log, []);
+  clock.t += 60e3; // 5 minutes: answered from the snapshot at once, synced behind it
+  assert.equal(await title(), '站會');
+  for (let i = 0; i < 100 && count('REPORT') < 3; i++) await sleep(10);
+  assert.equal(await title(), 'iPhone 改的');
+  assert.deepEqual([count('PROPFIND'), count('REPORT')], [1, 3]); // the months already read, read again
+
+  // 更新 pressed twice at once: one sync. Again within 5 s of it: the snapshot, and nobody is told.
+  editElsewhere('standup', '又改了');
   log.length = 0;
-  const r = await tools['calendar.list']({ from: '2026-11-16' });
-  assert.ok(log.includes('REPORT'));
-  assert.deepEqual(r.result.map(e => e.title), ['iPhone 改的']);
+  clock.t += 6e3; // a sync finished just now (the one above) would answer from the snapshot
+  const both = await Promise.all([1, 2].map(() => tools['calendar.sync']({ date: '2026-11-16' })));
+  assert.deepEqual(both.map(r => r.notice), ['已重新讀取所有行事曆', '已重新讀取所有行事曆']);
+  assert.deepEqual([count('PROPFIND'), count('REPORT')], [1, 3]); // forced: every month, ctag or not
+  assert.equal(await title(), '又改了');
+  log.length = 0;
+  clock.t += 4e3;
+  assert.equal((await tools['calendar.sync']({ date: '2026-11-16' })).notice, '已重新讀取所有行事曆');
+  assert.deepEqual(log, []);
+  clock.t += 2e3;
+  await tools['calendar.sync']({ date: '2026-11-16' });
+  assert.equal(count('PROPFIND'), 1);
+});
+
+test('snapshot: the card waits for a due sync; Radicale down keeps the last one and says so', async () => {
+  await sleep(100);
+  const { clock, cards } = timed();
+  await cards.upcoming();
+  editElsewhere('standup', 'iPhone 改的');
+  clock.t += 5 * 60e3;
+  const agenda = v => v.children.find(c => c.type === 'agenda').items.map(i => i.text);
+  assert.deepEqual(agenda((await cards.upcoming()).view), ['iPhone 改的 · 進行中']); // nobody waits on the card
+  radicaleDown = true;
+  clock.t += 5 * 60e3;
+  const v = (await cards.upcoming()).view;
+  radicaleDown = false;
+  assert.deepEqual(agenda(v), ['iPhone 改的 · 進行中']);
+  assert.equal(v.children.at(-1).text, 'Radicale 暫時連不到，顯示的是上次的資料');
 });
 
 test('delete: removes the event and returns that day', async () => {
@@ -472,7 +525,8 @@ test('sources: an iCloud meeting over a Radicale event is a conflict; its detail
 
 test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong app password asks for a new one', async () => {
   secrets = { ...good(), icloud_user: 'me@icloud.com', icloud_password: 'app-pw' };
-  const s = withSources();
+  const clock = { t: +now };
+  const s = withSources({}, () => new Date(clock.t));
   icloudMode = 'down';
   let view = (await s.cards.upcoming()).view;
   assert.deepEqual(view.children.filter(c => c.type === 'agenda')[0].items.map(i => i.text), ['站會 · 進行中']);
@@ -483,14 +537,12 @@ test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong ap
   assert.equal(view.children.at(-1).text, 'iCloud 回應比較慢，這次沒有它的行程');
   await new Promise(r => setTimeout(r, 1800)); // discovery, the list and the month (400 ms each) land for the next request
 
-  // Known by now: answered from the last list at once (no note, so no waiting), checked again in the background.
+  // In the snapshot by now: answered from it at once (no note, so no waiting).
   view = (await s.cards.upcoming()).view;
   assert.ok(!view.children.some(c => /iCloud/.test(c.text ?? '')));
   assert.ok(view.children.some(c => c.type === 'agenda' && c.items.some(i => i.text === 'iCloud 會議')));
-  await new Promise(r => setTimeout(r, 500));
   icloudMode = 'down';
-  await s.cards.upcoming(); // still the last list; its background check fails and drops it
-  await new Promise(r => setTimeout(r, 50));
+  clock.t += 5 * 60e3; // due: the card's sync fails, the snapshot stays
   view = (await s.cards.upcoming()).view;
   assert.equal(view.children.at(-1).text, 'iCloud 暫時連不到，顯示的是上次的資料');
   assert.ok(view.children.some(c => c.type === 'agenda' && c.items.some(i => i.text === 'iCloud 會議')));
@@ -505,12 +557,14 @@ test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong ap
 
 test('sync: a day click fetches nothing again; 更新 reads every source now and says whether all of them answered', async () => {
   secrets = everything();
-  const s = withSources({ budget: 2000 });
+  const clock = { t: +now };
+  const s = withSources({ budget: 2000 }, () => new Date(clock.t));
   await s.tools['calendar.month']({ month: '2026-11' });
   await new Promise(r => setTimeout(r, 100)); // the neighbouring months' prefetch
   feedHits = []; log = [];
   await s.tools['calendar.month']({ month: '2026-11', date: '2026-11-17' });
-  assert.deepEqual([feedHits.length, log], [0, ['PROPFIND']]);
+  assert.deepEqual([feedHits.length, log], [0, []]);
+  clock.t += 6e3; // past the 5 s after the first read
 
   const r = await s.tools['calendar.sync']({ month: '2026-11', date: '2026-11-17' });
   assert.equal(feedHits.length, 1); // fetched though only seconds old
@@ -518,6 +572,7 @@ test('sync: a day click fetches nothing again; 更新 reads every source now and
   assert.deepEqual([r.result.synced, r.notice, r.view.children[1].selected], [true, '已重新讀取所有行事曆', '2026-11-17']);
 
   icloudMode = 'down';
+  clock.t += 6e3; // past the 5 s in which another press is answered from the snapshot
   const r2 = await s.tools['calendar.sync']({ month: '2026-11' });
   assert.deepEqual([r2.result.synced, r2.notice], [false, '有些行事曆這次沒讀到，看月曆下方的說明']);
   assert.ok(r2.view.children.some(c => c.text === 'iCloud 暫時連不到，顯示的是上次的資料'));
