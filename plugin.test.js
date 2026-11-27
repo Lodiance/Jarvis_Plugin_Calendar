@@ -512,6 +512,15 @@ test('feeds: kept in DATA_DIR under a hash, used after a restart, fetched again 
   assert.deepEqual(feedHits[1], { url: '/holidays.ics', inm: '"f1"' });
 });
 
+test('feeds: one per line (a list secret) or with spaces (an old host) both work', async () => {
+  for (const sep of ['\n', ' ']) {
+    secrets = { ...good(), ics_urls: [`${feedBase}/holidays.ics`, `webcal://127.0.0.1:1/x.ics`].join(sep) };
+    const r = await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });
+    assert.deepEqual(r.result.map(e => e.uid), ['holiday']);
+    assert.match(r.notice, /有一個訂閱的行事曆讀不到/); // the second one, unreachable, counted as a source
+  }
+});
+
 test('feeds: a broken address never fails the card; glued-together addresses are split', async () => {
   secrets = { ...good(), ics_urls: `${feedBase}/gone.ics${feedBase}/holidays.ics` };
   const r = await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });

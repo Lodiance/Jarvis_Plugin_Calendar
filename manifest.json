@@ -1,6 +1,6 @@
 {
   "id": "calendar",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "spec": "0.5",
   "permissions": {
     "network": true,
@@ -18,7 +18,7 @@
       "caldav_password": { "label": "密碼", "type": "password" },
       "icloud_user": { "label": "Apple ID（選填）", "type": "text", "example": "me@icloud.com", "hint": "要看 iCloud 的行事曆才填，沒填就不讀 iCloud" },
       "icloud_password": { "label": "App 專用密碼（選填）", "type": "password", "hint": "不是登入 Apple ID 的密碼：到 account.apple.com 的「登入與安全性」→「App 專用密碼」產生一組" },
-      "ics_urls": { "label": "其他行事曆的訂閱網址（選填）", "type": "text", "example": "https://calendar.google.com/calendar/ical/…/basic.ics", "hint": "Google 行事曆在網頁版的「設定」→ 那本行事曆 →「iCal 格式的私人網址」。好幾個網址用空白隔開，大約可以放 10 個；沒填就不讀" }
+      "ics_urls": { "label": "其他行事曆的訂閱網址（選填）", "type": "list", "example": "https://calendar.google.com/calendar/ical/…/basic.ics", "hint": "Google 行事曆在網頁版的「設定」→ 那本行事曆 →「iCal 格式的私人網址」。一格放一個網址，按「加入」再加下一個；沒填就不讀" }
     },
     "settings": "calendar.settings"
   },

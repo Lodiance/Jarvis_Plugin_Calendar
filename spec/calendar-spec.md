@@ -1,7 +1,7 @@
 # calendar — 主規格
 
 版本：v0.1（2026-11-16 設計定案，來源是 Jarvis 主程式 ADR 0012 和當天的討論）
-狀態：v0.5 已實作（0.5.0，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
+狀態：v0.5 已實作（0.5.1，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
 
 協定以 Jarvis repo 的 `spec/plugin-spec.md` 為準。名稱或行為和 `plugin-spec.md` 不同時，以 `plugin-spec.md` 為準，並回頭修正本文件。
 
@@ -49,9 +49,9 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 | 來源 | 帳號密碼 | 怎麼讀 |
 |---|---|---|
 | iCloud | `icloud_user`（Apple ID）、`icloud_password`（App 專用密碼），兩個都填才讀 | CalDAV：對 `https://caldav.icloud.com/` 問 `current-user-principal`，再問 `calendar-home-set`，得到行事曆根目錄（記在記憶體裡）；之後照上面第 1–4 步。只放提醒事項的清單（`supported-calendar-component-set` 沒有 `VEVENT`）不列 |
-| 訂閱網址 | `ics_urls`：好幾個網址放一欄，用空白、換行或逗號隔開；黏在一起的從 `https://`、`http://`、`webcal://` 切開 | `GET` 整份 `.ics`（`webcal://` 換成 `https://`）。名稱用 feed 的 `X-WR-CALNAME`，沒有就用主機名稱 |
+| 訂閱網址 | `ics_urls`：清單類型（`setup.secrets` 的 `type: "list"`，0.5.1），頁面上一格一個網址，plugin 收到每行一個的字串。舊的主程式會顯示成單行輸入框，所以換行、空白、逗號都當分隔，黏在一起的從 `https://`、`http://`、`webcal://` 切開 | `GET` 整份 `.ics`（`webcal://` 換成 `https://`）。名稱用 feed 的 `X-WR-CALNAME`，沒有就用主機名稱 |
 
-- 都是唯讀，都是選填：沒填就不讀。主程式的帳號密碼欄位是單行、每個值最多 2000 字，大約放得下 10 個 Google 私人網址。
+- 都是唯讀，都是選填：沒填就不讀。清單最多 20 格，每格最多 2000 字，全部加起來最多 4000 字（大約 25 個 Google 私人網址）。
 - **重複行程**：伺服器送回來的資料裡還有 `RRULE` 時（訂閱網址一定是，iCloud 可能不支援 `<C:expand>`），由 `rrule.js` 展開。
   支援 `FREQ` 為 `DAILY`／`WEEKLY`／`MONTHLY`／`YEARLY`，`INTERVAL`、`COUNT`、`UNTIL`、`BYDAY`（含序數）、`BYMONTHDAY`、`BYMONTH`、`BYSETPOS`、`WKST`，
   以及 `EXDATE`、`RDATE`、`RECURRENCE-ID` 覆寫。在 `DTSTART` 自己的時區裡算（跨夏令時間時牆上時間不變）。不支援的規則只顯示第一次。
@@ -214,7 +214,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 | 回滾 | 換回 v0.1 的映像檔 | 舊版照常運作（v0.2 新增的 `settings.json` 舊版要能忽略） |
 | v0.3 | 配合主程式 0.4 的介面安裝：manifest 加 `setup`、kit 的 `setup(secrets)` 測連線（§3） | nas 上從零只用介面裝好、改版、回滾，`data/` 都在；只用介面移除後不留任何東西，可以馬上重裝（Jarvis repo 的移除需求 §8） |
 | v0.4 | 配合規格 0.5：manifest 宣告 `services.caldav`，帳號底下沒有行事曆時 `setup` 自動建一本（§3）；0.4.1 把給使用者看的文字改成白話、改帳號密碼的地方改指市集頁；0.4.2 編輯和刪除比對畫面上的版本（§2 寫入）、月份快取（§2 讀取）、時區下拉選單（§4） | nas 上從零用「服務」那一步部署 Radicale 並裝好；從 v0.3 更新時出現「服務」那一步；回滾到 v0.3 後帳號密碼和綁定都不變（`spec/nas-acceptance.md`） |
-| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8） | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略 |
+| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8）。0.5.1：`ics_urls` 改成清單類型，一格一個網址 | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略 |
 
 ## 13. 開發
 

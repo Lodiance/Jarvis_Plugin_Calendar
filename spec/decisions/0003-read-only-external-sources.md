@@ -16,7 +16,7 @@ nas 讀不到 iPhone 上有哪些帳號，每個來源都要使用者設定一�
 |---|---|---|---|
 | Radicale | 照舊（CalDAV） | `caldav_url`、`caldav_user`、`caldav_password`（必填） | 是 |
 | iCloud | CalDAV，從 `https://caldav.icloud.com/` 找到行事曆根目錄（`current-user-principal` → `calendar-home-set`） | `icloud_user`（Apple ID）、`icloud_password`（App 專用密碼），選填 | 否 |
-| 訂閱網址 | HTTP `GET` 一整份 `.ics`（Google 的「iCal 格式私人網址」、`webcal://` 訂閱） | `ics_urls`：一欄放好幾個網址，用空白或換行隔開，選填 | 否 |
+| 訂閱網址 | HTTP `GET` 一整份 `.ics`（Google 的「iCal 格式私人網址」、`webcal://` 訂閱） | `ics_urls`：清單類型，一格一個網址（0.5.1；0.5.0 是一欄用空白隔開），選填 | 否 |
 
 - Google 不另外做：Google 每本行事曆都有私人 iCal 網址，放進 `ics_urls` 就好，不做 OAuth（§1 非目標不變）。
 - 私人網址本身就是密碼（拿到網址就看得到行程），所以放帳號密碼，不放 `settings.json`：設定工具的參數和結果會進紀錄和模型 context。
@@ -74,3 +74,5 @@ nas 讀不到 iPhone 上有哪些帳號，每個來源都要使用者設定一�
 3. **從 0.4.2 更新**：新增的三個名稱算多要權限，確認那一步會標出來。`caldav_*` 已經綁著 Radicale，「服務」那一步跳過；
    新的三個沒填，所以精靈停在填帳號密碼那一步，可以填也可以直接下一步。`caldav_*` 的值和綁定都不變。
 4. **網域清單**：還沒設計，Jarvis 會把「網域由使用者填的網址決定」交給使用者決定。在那之前 `network` 仍然是開關，0.5 照現在的 `network: true`。
+5. **清單類型（0.5.1）**：使用者希望一個網址一格，Jarvis 在 plugin-spec 0.5 加了 `setup.secrets` 的 `type: "list"`（Dashboard `87ade7e`）。
+   頁面上一格一個，plugin 收到的仍然是一個字串、每行一個；最多 20 個、每個 2000 字、合計 4000 字。舊的主程式會當成 `text`，所以第 1 點的解析照舊。
