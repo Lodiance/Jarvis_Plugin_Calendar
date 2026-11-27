@@ -3,16 +3,15 @@
 > 這份檔案只描述「當下狀態」,每次 /handoff 覆寫。已完成的事看 git log,
 > 未來規劃看 spec,設計決策看 spec/decisions/。
 
-## 狀態：0.5.3 已 commit，還沒打 tag，等 Jarvis 把 plugin-spec 0.6 push 上去
-- 0.5.3 改成規格 0.6：月曆用 `list: true`，換日子由主程式在瀏覽器裡做；每天帶「＋ 新增」「更新」；`calendar.sync` 帶 `refresh: true`。
-- 欄位照 `dashboard-2f` 給的定案寫。PC 上的 Jarvis `plugin:check`：0 個錯誤，4 個警告和之前一樣。
-- 0.5.2 已 tag。目錄的新項目 `dashboard-2f` 準備好了，等使用者同意 push。
+## 狀態：v0.5.3 已 tag，等 Jarvis 加進目錄後做 nas 驗收
+- 0.5.3（規格 0.6：換日子由主程式在瀏覽器裡做，每天帶「＋ 新增」「更新」，`calendar.sync` 帶 `refresh: true`）已 tag，交給 `dashboard-2f` 核對。
+- 欄位對過 plugin-spec 0.6（Dashboard `39595de`）。0.5.2 已在目錄（Jarvis_Plugin_Market `8c193ed`）。
+- nas 的 Jarvis 已升級到 `39595de`（StartedAt `2026-11-27T16:04:22Z`），calendar 容器跟著重建。
 
 ## 下次第一件事
-1. `dashboard-2f` 說 plugin-spec 0.6 已 push 後，讀一次 `plugin-spec.md` 的 `calendar` 和 §6。
-2. 欄位和 calendar-spec §7 一致的話，打 `v0.5.3`、push，請 `dashboard-2f` 核對後加進目錄。
-3. nas 要先升級 Jarvis 再更新 calendar。拿到新的 StartedAt 後填進 `spec/nas-acceptance.md` 第 0 段。
-4. 使用者照手冊驗收，0.5.2、0.5.3 新加的是 E3.16–17。
+- 0.5.3 進目錄後，請使用者照 `spec/nas-acceptance.md` 第 0 段的順序驗收，0.5.2、0.5.3 新加的是 E3.16–17。
+- 結果整理進手冊的「紀錄」表，Jarvis 的問題轉給 `dashboard-2f`。之後跑 `/wiki-sync-check`。
+- 之後 Jarvis 可能會請 plugin 給每個工具一句短說明，讓更新畫面的「功能」比較好懂。現在不用做。
 
 ## 刻意留的洞（不是 bug,別急著修）
 - CLAUDE.md 第 5、7 行與 `spec/README.md` 第 4 行的 vault 路徑是舊的：等使用者給新位置。

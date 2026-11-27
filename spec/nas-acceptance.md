@@ -10,10 +10,10 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 
 - [ ] tag `v0.5.3` 已經 push，Jarvis 已經把它加進官方目錄（目錄裡 calendar 有 v0.3.0 到 v0.5.3）。A–E 段第一輪是在 0.4.1 上做的，nas 上目前是 0.4.2。使用者決定人工驗收等 0.5 一起做（2026-11-27）：市集只會提示更新到最新版，所以 E2.1 直接更新到 0.5.3（權限差異照 E3.1 看，接著照 E3.2–3 走完精靈），E2.2–7 照做，再從 E3.4 接下去，最後做 F–H。
       已經更新到 0.5.1 的話：「已安裝」會出現「更新到 v0.5.3」，權限不變，「功能」多一項「查詢和顯示資料」（`calendar.sync`）；更新後照原本做到的地方接下去，E3.16–17 一定要做。
-- [ ] **先升級 nas 的 Jarvis，再更新 calendar**：0.5.3 要 plugin 規格 0.6（月曆自己畫當天的清單）。舊的 Jarvis 也裝得起來，只在管理頁警告，但月曆旁邊不會有當天的清單。
+- [x] **先升級 nas 的 Jarvis，再更新 calendar**（2026-11-27 已升級到 `39595de`）：0.5.3 要 plugin 規格 0.6（月曆自己畫當天的清單）。舊的 Jarvis 也裝得起來，只在管理頁警告，但月曆旁邊不會有當天的清單。
 - [ ] 準備 E3 段要用的：Apple ID 的 App 專用密碼（account.apple.com →「登入與安全性」→「App 專用密碼」）、一本 Google 行事曆的「iCal 格式的私人網址」（網頁版「設定」→ 那本行事曆）。iCloud 和 Google 上各放一個今天或明天的測試行程，其中一個和 Radicale 的某個行程時間重疊。
 - [ ] nas 是乾淨的：市集頁「已安裝」沒有 plugin、`#/dev/services` 沒有服務；Jarvis 的 `plugins/.staging`、`plugins/.removed` 是空的。
-- [ ] 記下 jarvis 容器的 StartedAt：`docker inspect -f '{{.State.StartedAt}}' <jarvis 容器>` → 應該是 Jarvis 升級到規格 0.6 之後的值（`dashboard-2f` 升級後會給；之前 `87ade7e` 是 `2026-11-27T09:42:57Z`）
+- [ ] 記下 jarvis 容器的 StartedAt：`docker inspect -f '{{.State.StartedAt}}' <jarvis 容器>` → 應該是 `2026-11-27T16:04:22Z`（Jarvis 2026-11-27 升級到 `39595de`、規格 0.6 之後的值）
       （Jarvis 之後又升級的話會變，以升級後的值為準）。之後每一大段做完都再看一次，**安裝和移除都不該讓它變動**。
 - [ ] 準備一支 iPhone（E 段用），在 tailnet 上。
 
