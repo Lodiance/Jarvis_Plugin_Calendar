@@ -7,7 +7,7 @@
 0.5.1（`ics_urls` 改成一格一個的清單類型）已 tag，交給 `dashboard-2f` 核對後加進目錄（0.5.0 已在目錄）。nas 的 Jarvis 已升級到 `87ade7e`（StartedAt `2026-11-27T09:42:57Z`），calendar 目前是 0.4.2。
 
 ## 下次第一件事
-請使用者照 `spec/nas-acceptance.md` 第 0 段的順序做：E2（直接更新到 0.5.1）→ E3.4 起 → F–H。市集頁沒看到 0.5.0 就等幾分鐘再重新整理（raw 網址有快取）。
+請使用者照 `spec/nas-acceptance.md` 第 0 段的順序做：E2（直接更新到 0.5.1）→ E3.4 起 → F–H。市集頁沒看到 0.5.1 就等幾分鐘再重新整理（raw 網址有快取）。
 結果整理進手冊的「紀錄」表，Jarvis 的問題轉給當時開著的 Jarvis session（目前是 `dashboard-2f`）。之後跑 `/wiki-sync-check`。
 
 ## 刻意留的洞（不是 bug,別急著修）
