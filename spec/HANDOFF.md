@@ -3,17 +3,17 @@
 > 這份檔案只描述「當下狀態」,每次 /handoff 覆寫。已完成的事看 git log,
 > 未來規劃看 spec,設計決策看 spec/decisions/。
 
-## 狀態：v0.5.4 已 tag，等 Jarvis 加進目錄後做 nas 驗收
+## 狀態：v0.5.4 已在目錄，等使用者做 nas 驗收
 - 0.5.4（`decisions/0004`）：同步一次之後都讀暫存。
   - 每 5 分鐘或按「更新」才連線；連按的話，5 秒內只查一次。
   - 編輯表單從暫存打開。
-- 已交給 `dashboard-2f` 核對。0.5.3 已在目錄（Jarvis_Plugin_Market `6b7d53e`）。
+- 已加進官方目錄（`dashboard-2f` 2026-11-28 核對過）。
 - nas 的 Jarvis 是 `5805d9a`（StartedAt `2026-11-27T16:38:45Z`）：
   - plugin 規格 0.6，月曆格子畫色點；
   - 會記錄每次工具呼叫的耗時（plugin 和主程式各一個數字）。
 
 ## 下次第一件事
-- 0.5.4 進目錄後，請使用者照 `spec/nas-acceptance.md` 第 0 段的順序驗收。0.5.2 以後新加的是 E3.16–18。
+- 請使用者照 `spec/nas-acceptance.md` 第 0 段的順序驗收。0.5.2 以後新加的是 E3.16–18。
 - 做完 E3.18 後，請 `dashboard-2f` 從 nas 讀 `calendar.month`、`calendar.event`、`calendar.form` 的耗時，對照 0.5.4 的改法。
   - plugin 那段還慢的話，先看是不是第一次讀取。
   - 主程式那段慢的話，交給 Jarvis。
