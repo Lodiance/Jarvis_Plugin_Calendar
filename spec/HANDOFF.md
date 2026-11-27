@@ -3,8 +3,8 @@
 > 這份檔案只描述「當下狀態」,每次 /handoff 覆寫。已完成的事看 git log,
 > 未來規劃看 spec,設計決策看 spec/decisions/。
 
-## 狀態：v0.5.1 已完成，等 Jarvis 加進目錄後做 nas 驗收
-0.5.1（`ics_urls` 改成一格一個的清單類型）已 tag，交給 `dashboard-2f` 核對後加進目錄（0.5.0 已在目錄）。nas 的 Jarvis 已升級到 `87ade7e`（StartedAt `2026-11-27T09:42:57Z`），calendar 目前是 0.4.2。
+## 狀態：v0.5.1 已在目錄，等使用者做 nas 驗收
+0.5.1（`ics_urls` 改成一格一個的清單類型）已加進官方目錄（Jarvis_Plugin_Market `2082b5c`）。nas 的 Jarvis 已升級到 `87ade7e`（StartedAt `2026-11-27T09:42:57Z`），calendar 目前是 0.4.2。
 
 ## 下次第一件事
 請使用者照 `spec/nas-acceptance.md` 第 0 段的順序做：E2（直接更新到 0.5.1）→ E3.4 起 → F–H。市集頁沒看到 0.5.1 就等幾分鐘再重新整理（raw 網址有快取）。
