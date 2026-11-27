@@ -1,6 +1,6 @@
 {
   "id": "calendar",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "spec": "0.5",
   "permissions": {
     "network": true,
@@ -35,6 +35,12 @@
     {
       "name": "calendar.month", "risk": "read",
       "description": "顯示某個月的月曆（給畫面用）。month 是 YYYY-MM，date 是選中的日子 YYYY-MM-DD，都可以省略。",
+      "input": { "month": "string", "date": "string" },
+      "examples": [{ "month": "2026-11" }]
+    },
+    {
+      "name": "calendar.sync", "risk": "read",
+      "description": "不用快取，重新讀取所有行事曆（Radicale、iCloud、訂閱網址），然後顯示那個月的月曆（給畫面用）。使用者說行程沒同步、要重新整理時用。month 是 YYYY-MM，date 是選中的日子 YYYY-MM-DD，都可以省略。result.synced 為 false 表示有來源這次沒讀到，notice 會說明。",
       "input": { "month": "string", "date": "string" },
       "examples": [{ "month": "2026-11" }]
     },

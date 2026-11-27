@@ -98,11 +98,13 @@ export function feedStore(dataDir, clock = () => new Date()) {
   return {
     // { name, version, comps, error } for `url`. A stale copy comes back at once while a fresh one is fetched;
     // `error` says the last try failed. Waits only for a feed with no copy yet, and rejects (FeedError) when that fails.
-    async get(url) {
+    // `force` (the 更新 button) fetches now and waits; on failure the copy comes back with `error` set.
+    async get(url, { force = false } = {}) {
       const id = sha(toHttp(url)).slice(0, 32);
       if (!mem.has(id)) { const disk = fromDisk(id); if (disk) mem.set(id, disk); }
       const entry = mem.get(id);
       if (!entry) return start(id, url);
+      if (force) return start(id, url).catch(() => mem.get(id));
       const now = +clock();
       const due = now - (entry.fetchedAt ?? 0) > FRESH_MS && now - (entry.triedAt ?? 0) > (entry.error ? RETRY_MS : 0);
       if (due) start(id, url).catch(() => {});

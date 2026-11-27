@@ -1,7 +1,7 @@
 # calendar — 主規格
 
 版本：v0.1（2026-11-16 設計定案，來源是 Jarvis 主程式 ADR 0012 和當天的討論）
-狀態：v0.5 已實作（0.5.1，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
+狀態：v0.5 已實作（0.5.2，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
 
 協定以 Jarvis repo 的 `spec/plugin-spec.md` 為準。名稱或行為和 `plugin-spec.md` 不同時，以 `plugin-spec.md` 為準，並回頭修正本文件。
 
@@ -43,12 +43,14 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 2. 每個行事曆做 `REPORT calendar-query`，一次查一整個月（顯示時區的月份），帶 `time-range` 和 `<C:expand>`，連同每筆的 `getetag`，請 Radicale 把重複行程展開成一筆一筆（時間會是 UTC）。plugin 不處理 RRULE。
 3. 解析 `VEVENT` 的 `UID`、`RECURRENCE-ID`、`SUMMARY`、`DTSTART`、`DTEND` 或 `DURATION`、`STATUS`、`LOCATION`、`DESCRIPTION`。`DTSTART;VALUE=DATE` 是全天行程。
 4. 快取（0.4.2）：plugin 在記憶體裡依「行事曆、時區、月份」記住查過的行程（最多 96 個月份，各來源共用）。每個請求都照第 1 步列一次行事曆，版本沒變就用快取，變了（iPhone 改過、或我們自己寫入）才重查那本行事曆的那個月。沒有版本的伺服器每次都重查。`calendar.month` 回應之後在背景先查前後各一個月，按「‹」「›」不用等。卡片另外還有主程式的 `ttl`。
+   月曆的「更新」（`calendar.sync`，0.5.2）清掉這個快取，所有來源都重新讀一次（§7）。
+   處理時間（0.5.2）：時區格式器每個時區只建一次；一個月 300 個行程，換日子在 plugin 裡約 25 ms（PC 上量，不含網路）。
 
 ### 其他來源（v0.5，`decisions/0003`）
 
 | 來源 | 帳號密碼 | 怎麼讀 |
 |---|---|---|
-| iCloud | `icloud_user`（Apple ID）、`icloud_password`（App 專用密碼），兩個都填才讀 | CalDAV：對 `https://caldav.icloud.com/` 問 `current-user-principal`，再問 `calendar-home-set`，得到行事曆根目錄（記在記憶體裡）；之後照上面第 1–4 步。只放提醒事項的清單（`supported-calendar-component-set` 沒有 `VEVENT`）不列 |
+| iCloud | `icloud_user`（Apple ID）、`icloud_password`（App 專用密碼），兩個都填才讀 | CalDAV：對 `https://caldav.icloud.com/` 問 `current-user-principal`，再問 `calendar-home-set`，得到行事曆根目錄（記在記憶體裡）；之後照上面第 1–4 步，但第 1 步（列行事曆）先用上一次的結果回應、在背景再問一次（0.5.2）：換日子不用等 iCloud，iPhone 上改過的下一個請求才出現。背景那次失敗就丟掉上一次的結果，下一個請求照第 1 步等，並說明讀不到。App 專用密碼換過就重新問。只放提醒事項的清單（`supported-calendar-component-set` 沒有 `VEVENT`）不列 |
 | 訂閱網址 | `ics_urls`：清單類型（`setup.secrets` 的 `type: "list"`，0.5.1），頁面上一格一個網址，plugin 收到每行一個的字串。舊的主程式會顯示成單行輸入框，所以換行、空白、逗號都當分隔，黏在一起的從 `https://`、`http://`、`webcal://` 切開 | `GET` 整份 `.ics`（`webcal://` 換成 `https://`）。名稱用 feed 的 `X-WR-CALNAME`，沒有就用主機名稱 |
 
 - 都是唯讀，都是選填：沒填就不讀。清單最多 20 格，每格最多 2000 字，全部加起來最多 4000 字（大約 25 個 Google 私人網址）。
@@ -147,7 +149,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 使用者已經確認過 mockup：左邊月曆格、右邊當天清單。
 
 - 回應帶 `dialog: "wide"`。
-- **頂列**（`row`，`align: between`）：「‹」→ 上個月、「2026 年 11 月」、「›」→ 下個月、「今天」→ 今天；右邊「＋ 新增」→ `calendar.form`（`date` 是選中的日子）、「設定」→ `calendar.settings`（沒有參數，回傳設定表單）。
+- **頂列**（`row`，`align: between`）：「‹」→ 上個月、「2026 年 11 月」、「›」→ 下個月、「今天」→ 今天、「更新」→ `calendar.sync { month, date }`（0.5.2：不用快取重新讀所有來源，回到同一天，頁首 `notice`「已重新讀取所有行事曆」，有來源沒讀到時改說「有些行事曆這次沒讀到，看月曆下方的說明」）；右邊「＋ 新增」→ `calendar.form`（`date` 是選中的日子）、「設定」→ `calendar.settings`（沒有參數，回傳設定表單）。
 - **主體**（`grid`，`columns: [3, 1]`；窄的時候用 `adaptive` 改成上下排）：
   - 左：`calendar`，`month`、`selected`。`days[].items[]` 是當天全部行程（最多 20），每項帶 `text`、`tone`、`allday`、`strike`，`action` → `calendar.event`。`days[].action` → `calendar.month { month, date }`（換選中的日子）。格子裡顯示幾項、「+N」、窄的時候改畫色點，都由主程式決定。
   - 右：標題「11 月 16 日（一）」，下面是那天的 `agenda`（`bars: true`），`action` → `calendar.event`；沒有行程時「沒有行程」。
@@ -187,6 +189,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 |---|---|---|---|---|
 | `calendar.list` | `read` | `from`、`to`（`string`） | 給 AI：區間內所有來源的行程，`result` 是 `[{uid, start, end, allday, title, status, location, calendar, recurring, source, readonly}]`（`source`：`radicale`／`icloud`／`ics`，v0.5）；區間最多 62 天；有來源讀不到時放在 `notice` | v0.1 |
 | `calendar.month` | `read` | `month`、`date`（`string`，都可省略） | 月曆對話框（§7） | v0.1 |
+| `calendar.sync` | `read` | `month`、`date`（`string`，都可省略） | 不用快取重新讀所有來源，回傳月曆對話框（§7「更新」）；`result.synced` 為 `false` 表示有來源沒讀到 | v0.5.2 |
 | `calendar.event` | `read` | `uid`、`start`（`string`；重複行程用 `start` 指定哪一次） | 行程細節（§8） | v0.1 |
 | `calendar.form` | `read` | `date`、`uid`（`string`，都可省略） | 新增或編輯表單（§9） | v0.2 |
 | `calendar.create` | `internal` | `title`、`start`、`end`、`location`、`notes`、`calendar`（`string`）、`allday`（`boolean`） | 新增行程 | v0.2 |
@@ -214,7 +217,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 | 回滾 | 換回 v0.1 的映像檔 | 舊版照常運作（v0.2 新增的 `settings.json` 舊版要能忽略） |
 | v0.3 | 配合主程式 0.4 的介面安裝：manifest 加 `setup`、kit 的 `setup(secrets)` 測連線（§3） | nas 上從零只用介面裝好、改版、回滾，`data/` 都在；只用介面移除後不留任何東西，可以馬上重裝（Jarvis repo 的移除需求 §8） |
 | v0.4 | 配合規格 0.5：manifest 宣告 `services.caldav`，帳號底下沒有行事曆時 `setup` 自動建一本（§3）；0.4.1 把給使用者看的文字改成白話、改帳號密碼的地方改指市集頁；0.4.2 編輯和刪除比對畫面上的版本（§2 寫入）、月份快取（§2 讀取）、時區下拉選單（§4） | nas 上從零用「服務」那一步部署 Radicale 並裝好；從 v0.3 更新時出現「服務」那一步；回滾到 v0.3 後帳號密碼和綁定都不變（`spec/nas-acceptance.md`） |
-| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8）。0.5.1：`ics_urls` 改成清單類型，一格一個網址 | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略 |
+| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8）。0.5.1：`ics_urls` 改成清單類型，一格一個網址。0.5.2：換日子不等 iCloud、時區格式器重用（§2 讀取第 4 步）；月曆加「更新」按鈕（`calendar.sync`） | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略；換日子在半秒內、「更新」讀到 iPhone 剛改的行程（`spec/nas-acceptance.md` E3.16–17） |
 
 ## 13. 開發
 
@@ -234,3 +237,8 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 - 重複行程要不要支援「只改這一次」或「改整個系列」（v0.x 先不支援）。
 - 要不要讓使用者隱藏某幾本行事曆（例如 iCloud 的生日）：v0.5 全部顯示。
 - 主程式的 `network` 改成宣告網域清單之後（plugin-spec §9 規劃中），使用者自己填的訂閱網址怎麼辦：Jarvis 還沒定（2026-11-27 `dashboard-2f` 回覆），定了再改。
+- Jarvis 決定要做，等它寫進 plugin-spec 再改 calendar（2026-11-27 `dashboard-2f`；使用者驗收時提的）：
+  - 換日子在瀏覽器裡做：`calendar` 元件多一個開關，月曆旁邊畫選中那天的清單，資料用 `days[].items`，每項多一個 `time`；每天可以帶幾個按鈕（例如「新增」）。
+    `days[].action` 要保留給舊的主程式。Jarvis 在 PC 上量過：點日期到畫好的中位數是 61 ms，大部分花在重畫整個對話框，nas 上估計 150–300 ms。
+  - `read` 工具的回應可以帶 `refresh: true`，讓主程式重新抓卡片：`calendar.sync` 要加上。
+  - 捲軸和更新精靈的左右對照由主程式做，plugin 不用改。

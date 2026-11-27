@@ -82,26 +82,41 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     fetch: (f, t, tz) => fetchEvents(cal, c, f, t, tz),
   });
   const homes = new Map(); // Apple ID → calendar home: finding it costs two round trips
-  async function icloudReaders(c) {
+  async function icloudList(c) {
     let home = homes.get(c.user);
     if (!home) { home = await discoverHome(c); homes.set(c.user, home); trim(homes, 4); }
     const at = { ...c, url: home };
     try { return (await listCalendars(at)).map(k => caldavReader(k, at, 'icloud')); } catch (e) { homes.delete(c.user); throw e; }
   }
+  // iCloud is a round trip over the internet, Radicale one on the LAN. Clicking from day to day shouldn't wait for
+  // iCloud each time: answer with the last list (and so the cached months) and check it again in the background;
+  // a change shows up on the next request. Keyed with the password so a new one is tried at once. A failed check
+  // drops the list, so the next request asks while it waits and says what went wrong.
+  const listings = new Map(); // Apple ID + password → { readers, checking }
+  async function icloudReaders(c, force) {
+    const key = c.user + '\n' + c.password;
+    const ask = () => icloudList(c).then(readers => { listings.set(key, { readers }); trim(listings, 4); return readers; },
+      e => { listings.delete(key); throw e; });
+    const hit = listings.get(key);
+    if (!hit || force) return ask();
+    hit.checking ??= ask().catch(() => {});
+    return hit.readers;
+  }
   const feeds = feedStore(dataDir, clock);
-  async function feedReaders(url) {
-    const f = await feeds.get(url);
+  async function feedReaders(url, force) {
+    const f = await feeds.get(url, { force });
     return [{ key: 'ics\n' + url, name: f.name, version: f.version, kind: 'ics', stale: !!f.error,
       fetch: async (from, to, tz) => occurrences(f.comps, from, to, tz).map(e => ({ ...e, calendar: f.name })) }];
   }
   // decisions/0003: the read-only sources this request's secrets name. They never fail a request.
-  function externals(s = {}) {
+  // `force` (the 更新 button): ask every source now instead of answering with what we have.
+  function externals(s = {}, force = false) {
     const out = [];
     if (s.icloud_user && s.icloud_password) {
       const c = { url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' };
-      out.push({ id: 'icloud\n' + c.user, kind: 'icloud', readers: () => icloudReaders(c) });
+      out.push({ id: 'icloud\n' + c.user, kind: 'icloud', readers: () => icloudReaders(c, force) });
     }
-    for (const url of feedUrls(s.ics_urls).filter(validFeedUrl)) out.push({ id: 'ics\n' + url, kind: 'ics', readers: () => feedReaders(url) });
+    for (const url of feedUrls(s.ics_urls).filter(validFeedUrl)) out.push({ id: 'ics\n' + url, kind: 'ics', readers: () => feedReaders(url, force) });
     return out;
   }
 
@@ -156,8 +171,9 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
 
   // Every calendar's events overlapping [from, to) in the display time zone (§2 時區), Radicale's and the read-only
   // sources' together. `cals` are Radicale's (the ones we write to); `notes` say which other source is missing.
-  async function load(c, from, to, secrets) {
-    const exts = externals(secrets);
+  async function load(c, from, to, secrets, force = false) {
+    if (force) cache.clear();
+    const exts = externals(secrets, force);
     const deadline = Date.now() + budget;
     const extReaders = exts.map(x => x.readers()); // start now, alongside Radicale's PROPFIND
     for (const p of extReaders) p.catch(() => {});
@@ -212,6 +228,22 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
   }
   const dayOf = (times, tz) => (times.allday ? times.start : localTime(times.start, tz).slice(0, 10));
 
+  async function month({ month, date } = {}, secrets, force = false) {
+    const c = need(secrets), now = clock();
+    let m = arg(month, MONTH, 'month');
+    const d = arg(date, DAY, 'date');
+    m ??= d?.slice(0, 7);
+    const ym = tz => m ?? localTime(now, tz).slice(0, 7);
+    const first = tz => zonedToUtc(ym(tz) + '-01', tz);
+    const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
+    const { readers, tz, events, notes } = await load(c, first, next, secrets, force);
+    const view = monthView(events, { now, tz, month: m, date: d, notes });
+    const shown = view.children[1].children[0];
+    // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
+    for (const k of readers.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
+    return { result: { month: shown.month, date: shown.selected, events: events.length }, view, notes };
+  }
+
   const tools = {
     async 'calendar.list'({ from, to } = {}, secrets) {
       const c = need(secrets), now = clock();
@@ -237,20 +269,16 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
       };
     },
 
-    async 'calendar.month'({ month, date } = {}, secrets) {
-      const c = need(secrets), now = clock();
-      let m = arg(month, MONTH, 'month');
-      const d = arg(date, DAY, 'date');
-      m ??= d?.slice(0, 7);
-      const ym = tz => m ?? localTime(now, tz).slice(0, 7);
-      const first = tz => zonedToUtc(ym(tz) + '-01', tz);
-      const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
-      const { readers, tz, events, notes } = await load(c, first, next, secrets);
-      const view = monthView(events, { now, tz, month: m, date: d, notes });
-      const shown = view.children[1].children[0];
-      // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
-      for (const k of readers.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
-      return { result: { month: shown.month, date: shown.selected, events: events.length }, view };
+    async 'calendar.month'(input, secrets) {
+      const { result, view } = await month(input, secrets);
+      return { result, view };
+    },
+
+    // The 更新 button: every source read again, no cache. Within the same budget; a source that misses it says so
+    // under the month as usual, and its fetch goes on for the next request.
+    async 'calendar.sync'(input, secrets) {
+      const { result, view, notes } = await month(input, secrets, true);
+      return { result: { ...result, synced: !notes.length }, view, notice: notes.length ? '有些行事曆這次沒讀到，看月曆下方的說明' : '已重新讀取所有行事曆' };
     },
 
     async 'calendar.event'({ uid, start } = {}, secrets) {
@@ -371,7 +399,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     if (!s.icloud_user) return { ok: false, error: '有填 App 專用密碼，也要填 Apple ID', field: 'icloud_user' };
     if (!s.icloud_password) return { ok: false, error: '有填 Apple ID，也要填 App 專用密碼', field: 'icloud_password' };
     try {
-      await icloudReaders({ url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' });
+      await icloudReaders({ url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' }, true);
       return { ok: true };
     } catch (e) {
       if (!(e instanceof CalDavError)) throw e;

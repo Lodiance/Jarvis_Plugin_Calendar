@@ -112,6 +112,7 @@ export function monthView(events, { now = new Date(), tz, month, date, notes }) 
       { type: 'text', text: `${month.slice(0, 4)} 年 ${+month.slice(5, 7)} 月`, title: true },
       { type: 'button', label: '›', action: go({ month: shiftMonth(month, 1) }) },
       { type: 'button', label: '今天', action: go({ month: today.slice(0, 7), date: today }) },
+      { type: 'button', label: '更新', action: { tool: 'calendar.sync', input: { month, date } } },
       { type: 'button', label: '＋ 新增', style: 'primary', action: { tool: 'calendar.form', input: { date } } },
       { type: 'button', label: '設定', action: { tool: 'calendar.settings', input: {} } },
     ] },

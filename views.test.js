@@ -42,7 +42,8 @@ test('month: navigation, per-day cells with strongest live tone, selected day ag
   const [nav, body] = v.children;
   assert.deepEqual(nav.children.map(c => c.action?.input ?? c.text), [
     { month: '2026-10' }, '2026 年 11 月', { month: '2026-12' }, { month: '2026-11', date: '2026-11-16' },
-    { date: '2026-11-20' }, {}]); // ＋ 新增 on the selected day, 設定
+    { month: '2026-11', date: '2026-11-20' }, { date: '2026-11-20' }, {}]); // 更新 stays on this day, ＋ 新增 on it, 設定
+  assert.equal(nav.children[4].action.tool, 'calendar.sync');
   const cal = body.children[0];
   assert.equal(cal.days.length, 30);
   const d20 = cal.days.find(d => d.date === '2026-11-20'), d21 = cal.days.find(d => d.date === '2026-11-21');

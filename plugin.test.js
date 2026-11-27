@@ -478,11 +478,21 @@ test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong ap
   assert.deepEqual(view.children.filter(c => c.type === 'agenda')[0].items.map(i => i.text), ['站會 · 進行中']);
   assert.equal(view.children.at(-1).text, 'iCloud 暫時連不到');
 
-  icloudMode = 'ok';
-  await s.cards.upcoming(); // a good read to fall back on
   icloudMode = 'slow';
+  view = (await s.cards.upcoming()).view; // nothing to fall back on yet: wait out the budget
+  assert.equal(view.children.at(-1).text, 'iCloud 回應比較慢，這次沒有它的行程');
+  await new Promise(r => setTimeout(r, 1800)); // discovery, the list and the month (400 ms each) land for the next request
+
+  // Known by now: answered from the last list at once (no note, so no waiting), checked again in the background.
   view = (await s.cards.upcoming()).view;
-  assert.equal(view.children.at(-1).text, 'iCloud 回應比較慢，先顯示上次的資料');
+  assert.ok(!view.children.some(c => /iCloud/.test(c.text ?? '')));
+  assert.ok(view.children.some(c => c.type === 'agenda' && c.items.some(i => i.text === 'iCloud 會議')));
+  await new Promise(r => setTimeout(r, 500));
+  icloudMode = 'down';
+  await s.cards.upcoming(); // still the last list; its background check fails and drops it
+  await new Promise(r => setTimeout(r, 50));
+  view = (await s.cards.upcoming()).view;
+  assert.equal(view.children.at(-1).text, 'iCloud 暫時連不到，顯示的是上次的資料');
   assert.ok(view.children.some(c => c.type === 'agenda' && c.items.some(i => i.text === 'iCloud 會議')));
 
   icloudMode = 'ok';
@@ -491,6 +501,26 @@ test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong ap
   assert.deepEqual([view.children.at(-1).type, view.children.at(-1).tone], ['callout', 'warn']);
   assert.match(view.children.at(-1).text, /App 專用密碼/);
   assert.doesNotMatch(JSON.stringify(view), /wrong|app-pw/);
+});
+
+test('sync: a day click fetches nothing again; 更新 reads every source now and says whether all of them answered', async () => {
+  secrets = everything();
+  const s = withSources({ budget: 2000 });
+  await s.tools['calendar.month']({ month: '2026-11' });
+  await new Promise(r => setTimeout(r, 100)); // the neighbouring months' prefetch
+  feedHits = []; log = [];
+  await s.tools['calendar.month']({ month: '2026-11', date: '2026-11-17' });
+  assert.deepEqual([feedHits.length, log], [0, ['PROPFIND']]);
+
+  const r = await s.tools['calendar.sync']({ month: '2026-11', date: '2026-11-17' });
+  assert.equal(feedHits.length, 1); // fetched though only seconds old
+  assert.ok(log.includes('REPORT')); // Radicale's month read again though its ctag didn't move
+  assert.deepEqual([r.result.synced, r.notice, r.view.children[1].children[0].selected], [true, '已重新讀取所有行事曆', '2026-11-17']);
+
+  icloudMode = 'down';
+  const r2 = await s.tools['calendar.sync']({ month: '2026-11' });
+  assert.deepEqual([r2.result.synced, r2.notice], [false, '有些行事曆這次沒讀到，看月曆下方的說明']);
+  assert.ok(r2.view.children.some(c => c.text === 'iCloud 暫時連不到，顯示的是上次的資料'));
 });
 
 test('feeds: kept in DATA_DIR under a hash, used after a restart, fetched again only when stale (304)', async () => {

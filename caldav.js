@@ -269,11 +269,22 @@ function toEvent(p, tz) {
 
 // --- time zones ---
 
-// Wall-clock time of `date` in `tz` as 'YYYY-MM-DDTHH:MM:SS'.
-export const localTime = (date, tz) => new Intl.DateTimeFormat('sv-SE', {
-  timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-}).format(date).replace(' ', 'T');
+// Wall-clock time of `date` in `tz` as 'YYYY-MM-DDTHH:MM:SS'. Building a formatter costs far more than using one
+// and a month view calls this thousands of times, so keep one per zone.
+const formatters = new Map();
+const formatter = tz => {
+  let f = formatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    if (formatters.size > 50) formatters.clear();
+    formatters.set(tz, f);
+  }
+  return f;
+};
+export const localTime = (date, tz) => formatter(tz).format(date).replace(' ', 'T');
 
 // 'YYYY-MM-DD', 'YYYY-MM-DDTHH:MM' or 'YYYY-MM-DDTHH:MM:SS' read as wall-clock time in `tz`.
 export function zonedToUtc(local, tz) {
