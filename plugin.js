@@ -1,19 +1,25 @@
 // calendar: a Jarvis plugin (spec/calendar-spec.md; host contract: spec/plugin-spec.md in the Jarvis repo).
-// The `upcoming` card; read tools (v0.1) and write tools, form and settings (v0.2).
+// The `upcoming` card; read tools (v0.1), write tools, form and settings (v0.2); read-only iCloud and subscribed
+// feeds next to Radicale (v0.5, decisions/0003).
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { servePlugin } from './plugin-kit.js';
 import {
-  listCalendars, makeCalendar, fetchEvents, findEvent, putEvent, deleteEvent, isRecurring, parseEvents,
-  newEventIcs, editEventIcs, localTime, zonedToUtc, nextDay, CalDavError,
+  listCalendars, discoverHome, makeCalendar, fetchEvents, findEvent, putEvent, deleteEvent, isRecurring, parseEvents,
+  occurrences, newEventIcs, editEventIcs, localTime, zonedToUtc, nextDay, CalDavError,
 } from './caldav.js';
-import { upcomingView, monthView, eventView, formView, settingsView } from './views.js';
+import { feedStore, feedUrls, validFeedUrl } from './feeds.js';
+import { upcomingView, monthView, eventView, formView, settingsView, readonlyText } from './views.js';
 
 const manifest = JSON.parse(fs.readFileSync(new URL('./manifest.json', import.meta.url)));
 const MAX_RANGE_DAYS = 62;
 const SETUP = '尚未設定 Radicale 連線，到 Jarvis 市集頁的「已安裝」填寫「Radicale 網址」「帳號」和「密碼」';
 const RECURRING = '這是重複行程，請在 iPhone 修改';
+const ICLOUD = 'https://caldav.icloud.com/';
+const ICLOUD_AUTH = 'iCloud 的 Apple ID 或 App 專用密碼不對，到 Jarvis 市集頁的「已安裝」更新「Apple ID」和「App 專用密碼」';
+// The host gives each request 8 s; Radicale's own timeout is 6 s. Other sources get this long, then last time's.
+const EXTERNAL_BUDGET_MS = 4000;
 
 const DAY = /^\d{4}-\d\d-\d\d$/, WHEN = /^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/, MONTH = /^\d{4}-\d\d$/;
 function arg(v, re, name) {
@@ -47,9 +53,13 @@ function resolveTimes({ allday, start, end }, tz) {
   return { allday: false, start: s, end: e };
 }
 
-// Kit 0.4 hands every handler this request's secrets { caldav_url, caldav_user, caldav_password } ({} when unset):
-// cards as (secrets), tools as (input, secrets). clock() → now; dataDir holds settings.json (§4).
-export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
+const sleep = ms => new Promise(r => setTimeout(r, Math.max(0, ms)).unref());
+const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value); };
+
+// Kit 0.4 hands every handler this request's secrets ({} when unset): cards as (secrets), tools as (input, secrets).
+// Radicale's caldav_url/user/password are required; icloud_user/password and ics_urls are optional read-only sources.
+// clock() → now; dataDir holds settings.json (§4) and the feed copies. `icloud` and `budget` are for tests.
+export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { icloud = ICLOUD, budget = EXTERNAL_BUDGET_MS } = {}) {
   const creds = (s = {}) =>
     s.caldav_url && s.caldav_user && s.caldav_password ? { url: s.caldav_url, user: s.caldav_user, password: s.caldav_password } : null;
   const need = s => { const c = creds(s); if (!c) throw new Error(SETUP); return c; };
@@ -65,23 +75,77 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     return (typeof t === 'string' && validTz(t) && t) || cals.find(k => k.timezone)?.timezone || 'Europe/London';
   };
 
-  // §11 快取: events by (calendar, time zone, month), reused while the calendar's ctag hasn't moved. Every request
-  // still lists the calendars (one PROPFIND), so a change from the iPhone or our own write shows up on the next one.
-  // Calendars without a ctag are fetched every time. Promises are cached so a prefetch and a request share one REPORT.
+  // A reader is one calendar from any source: { key, name, version, kind: radicale|icloud|ics, stale?, fetch(from, to, tz) }.
+  // `key` stays in memory only (a feed's key holds its secret address).
+  const caldavReader = (cal, c, kind) => ({
+    key: [kind, c.url, c.user, cal.href].join('\n'), name: cal.name, version: cal.version, kind,
+    fetch: (f, t, tz) => fetchEvents(cal, c, f, t, tz),
+  });
+  const homes = new Map(); // Apple ID → calendar home: finding it costs two round trips
+  async function icloudReaders(c) {
+    let home = homes.get(c.user);
+    if (!home) { home = await discoverHome(c); homes.set(c.user, home); trim(homes, 4); }
+    const at = { ...c, url: home };
+    try { return (await listCalendars(at)).map(k => caldavReader(k, at, 'icloud')); } catch (e) { homes.delete(c.user); throw e; }
+  }
+  const feeds = feedStore(dataDir, clock);
+  async function feedReaders(url) {
+    const f = await feeds.get(url);
+    return [{ key: 'ics\n' + url, name: f.name, version: f.version, kind: 'ics', stale: !!f.error,
+      fetch: async (from, to, tz) => occurrences(f.comps, from, to, tz).map(e => ({ ...e, calendar: f.name })) }];
+  }
+  // decisions/0003: the read-only sources this request's secrets name. They never fail a request.
+  function externals(s = {}) {
+    const out = [];
+    if (s.icloud_user && s.icloud_password) {
+      const c = { url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' };
+      out.push({ id: 'icloud\n' + c.user, kind: 'icloud', readers: () => icloudReaders(c) });
+    }
+    for (const url of feedUrls(s.ics_urls).filter(validFeedUrl)) out.push({ id: 'ics\n' + url, kind: 'ics', readers: () => feedReaders(url) });
+    return out;
+  }
+
+  // §2 快取: events by (calendar, time zone, month), reused while the calendar's version (ctag, or a feed's hash)
+  // hasn't moved. Every request still lists the calendars (one PROPFIND), so a change from the iPhone or our own
+  // write shows up on the next one. Calendars without a version are fetched every time. Promises are cached so a
+  // prefetch and a request share one REPORT.
   const cache = new Map();
-  const CACHE_MAX = 48;
-  function monthEvents(cal, c, ym, tz) {
-    const fetchMonth = () => fetchEvents(cal, c, zonedToUtc(ym + '-01', tz), zonedToUtc(addMonths(ym, 1) + '-01', tz), tz);
-    if (!cal.version) return fetchMonth();
-    const key = [c.url, c.user, cal.href, tz, ym].join('\n');
+  const CACHE_MAX = 96;
+  function monthEvents(r, ym, tz) {
+    const tag = { source: r.kind, readonly: r.kind !== 'radicale' };
+    const fetchMonth = () => r.fetch(zonedToUtc(ym + '-01', tz), zonedToUtc(addMonths(ym, 1) + '-01', tz), tz).then(l => l.map(e => ({ ...e, ...tag })));
+    if (!r.version) return fetchMonth();
+    const key = [r.key, tz, ym].join('\n');
     const hit = cache.get(key);
     cache.delete(key);
-    if (hit?.version === cal.version) { cache.set(key, hit); return hit.events; }
-    const entry = { version: cal.version, events: fetchMonth() };
+    if (hit?.version === r.version) { cache.set(key, hit); return hit.events; }
+    const entry = { version: r.version, events: fetchMonth() };
     entry.events.catch(() => { if (cache.get(key) === entry) cache.delete(key); });
     cache.set(key, entry);
-    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+    trim(cache, CACHE_MAX);
     return entry.events;
+  }
+
+  // One external source within the time left. Slow: last time's events for the same window, and the fetch goes on
+  // to fill the cache for the next request. Failed: last time's, with a line saying so.
+  const lastGood = new Map();
+  const external = new Map(); // uid → kind, so a write to a read-only event can say where to change it
+  async function settle(x, work, deadline, win) {
+    const key = x.id + '\n' + win;
+    const r = await Promise.race([work.then(v => ({ v }), e => ({ e })), sleep(deadline - Date.now()).then(() => ({ late: true }))]);
+    if (r.v) {
+      lastGood.delete(key); lastGood.set(key, r.v.events); trim(lastGood, 64);
+      for (const e of r.v.events) external.set(e.uid, x.kind);
+      trim(external, 5000);
+      return { ...r.v, notes: r.v.readers.filter(k => k.stale).map(k => ({ tone: 'muted', text: `「${k.name}」暫時連不到，顯示的是上次的資料` })) };
+    }
+    if (r.e instanceof CalDavError && r.e.status === 401) return { events: [], readers: [], notes: [{ tone: 'warn', text: ICLOUD_AUTH }] };
+    const prev = lastGood.get(key);
+    const who = x.kind === 'icloud' ? 'iCloud ' : '有一個訂閱的行事曆';
+    const text = r.late ? (prev ? `${who}回應比較慢，先顯示上次的資料` : `${who}回應比較慢，這次沒有它的行程`)
+      : x.kind === 'ics' && !prev ? `有一個訂閱的行事曆讀不到：${r.e.message}`
+      : prev ? `${who}暫時連不到，顯示的是上次的資料` : `${who}暫時連不到`;
+    return { events: prev ?? [], readers: [], notes: [{ tone: 'muted', text }] };
   }
   // Months ('YYYY-MM' in tz) that [from, to) touches.
   function monthsOf(from, to, tz) {
@@ -90,19 +154,29 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     return out;
   }
 
-  // Every calendar's events overlapping [from, to) in the display time zone (§2 時區).
-  async function load(c, from, to) {
+  // Every calendar's events overlapping [from, to) in the display time zone (§2 時區), Radicale's and the read-only
+  // sources' together. `cals` are Radicale's (the ones we write to); `notes` say which other source is missing.
+  async function load(c, from, to, secrets) {
+    const exts = externals(secrets);
+    const deadline = Date.now() + budget;
+    const extReaders = exts.map(x => x.readers()); // start now, alongside Radicale's PROPFIND
+    for (const p of extReaders) p.catch(() => {});
     const cals = await listCalendars(c);
-    const tz = tzOf(cals), f = from(tz), t = to(tz);
-    const lists = await Promise.all(cals.flatMap(k => monthsOf(f, t, tz).map(m => monthEvents(k, c, m, tz))));
-    const seen = new Set(); // an event spanning two months comes back in both
-    const events = lists.flat().filter(e => {
-      const id = `${e.calendar}\n${e.uid}\n${+e.start}`;
+    const tz = tzOf(cals), f = from(tz), t = to(tz), months = monthsOf(f, t, tz);
+    const read = rs => Promise.all(rs.flatMap(r => months.map(m => monthEvents(r, m, tz)))).then(l => l.flat());
+    const own = cals.map(k => caldavReader(k, c, 'radicale'));
+    const [mine, ...others] = await Promise.all([read(own), ...exts.map((x, i) =>
+      settle(x, extReaders[i].then(async readers => ({ readers, events: await read(readers) })), deadline, [tz, +f, +t].join('\n')))]);
+    // An event spanning two months comes back in both, and one event can sit in two sources (an invitation in
+    // iCloud and in Radicale): one copy each, Radicale's first since it's the one we can edit.
+    const seen = new Set();
+    const events = [...mine, ...others.flatMap(o => o.events)].filter(e => {
+      const id = `${e.uid}\n${+e.start}`;
       if (seen.has(id)) return false;
       seen.add(id);
       return e.start < t && (e.end > f || +e.end === +e.start && e.start >= f);
     });
-    return { cals, tz, events };
+    return { cals, tz, events, notes: others.flatMap(o => o.notes), readers: [...own, ...others.flatMap(o => o.readers)] };
   }
 
   // The stored, non-recurring event behind `uid`, ready to edit.
@@ -111,6 +185,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
     const cals = await listCalendars(c);
     const tz = tzOf(cals);
     const hit = await findEvent(cals, c, uid);
+    if (!hit && external.has(uid)) throw new Error(readonlyText(external.get(uid)));
     if (!hit) throw new Error('找不到這個行程，可能已經被刪除');
     if (isRecurring(hit.ics)) throw new Error(RECURRING);
     return { tz, hit, ev: { ...parseEvents(hit.ics, tz)[0], calendar: hit.cal.name } };
@@ -148,7 +223,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       const span = (end('UTC') - start('UTC')) / 864e5;
       if (!(span > 0)) throw new Error('to 要晚於 from');
       if (span > MAX_RANGE_DAYS) throw new Error(`區間最多 ${MAX_RANGE_DAYS} 天`);
-      const { tz, events } = await load(c, start, end);
+      const { tz, events, notes } = await load(c, start, end, secrets);
       const local = d => localTime(d, tz).slice(0, 16);
       const lastDay = e => localTime(new Date(Math.max(+e.start, +e.end - 1)), tz).slice(0, 10);
       events.sort((a, b) => a.start - b.start);
@@ -156,7 +231,9 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
         result: events.map(e => ({
           uid: e.uid, start: e.allday ? local(e.start).slice(0, 10) : local(e.start), end: e.allday ? lastDay(e) : local(e.end),
           allday: e.allday, title: e.title, status: e.status, location: e.location, calendar: e.calendar, recurring: e.recurring,
+          source: e.source, readonly: e.readonly,
         })),
+        ...(notes.length && { notice: notes.map(n => n.text).join('；') }),
       };
     },
 
@@ -168,11 +245,11 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       const ym = tz => m ?? localTime(now, tz).slice(0, 7);
       const first = tz => zonedToUtc(ym(tz) + '-01', tz);
       const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
-      const { cals, tz, events } = await load(c, first, next);
-      const view = monthView(events, { now, tz, month: m, date: d });
+      const { readers, tz, events, notes } = await load(c, first, next, secrets);
+      const view = monthView(events, { now, tz, month: m, date: d, notes });
       const shown = view.children[1].children[0];
       // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
-      for (const k of cals.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, c, addMonths(ym(tz), n), tz).catch(() => {});
+      for (const k of readers.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
       return { result: { month: shown.month, date: shown.selected, events: events.length }, view };
     },
 
@@ -182,11 +259,12 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
       const s = arg(start, WHEN, 'start');
       if (!s) throw new Error('start 必填');
       const day = s.slice(0, 10);
-      const { tz, events } = await load(c, tz => zonedToUtc(day, tz), tz => zonedToUtc(nextDay(day), tz));
+      const { tz, events } = await load(c, tz => zonedToUtc(day, tz), tz => zonedToUtc(nextDay(day), tz), secrets);
       const ev = events.find(e => e.uid === uid && localTime(e.start, tz).startsWith(s));
       if (!ev) throw new Error('找不到這個行程，可能已經被刪除或改了時間');
       return {
-        result: { uid: ev.uid, title: ev.title, start: s, location: ev.location, description: ev.description, calendar: ev.calendar, recurring: ev.recurring, status: ev.status },
+        result: { uid: ev.uid, title: ev.title, start: s, location: ev.location, description: ev.description, calendar: ev.calendar,
+          recurring: ev.recurring, status: ev.status, source: ev.source, readonly: ev.readonly },
         view: eventView(ev, { now, tz, all: events }),
       };
     },
@@ -282,7 +360,36 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
   // Spec 0.4 /health `setup`: the install wizard's "test connection". Missing → that field; then one PROPFIND.
   // A Radicale just deployed by the wizard (spec 0.5 `services`) has an empty account: make the first calendar
   // here. Only when there is none, so a second test finds it and makes nothing.
+  // The optional sources are tested only when filled in, at the same time as Radicale; the first failure wins,
+  // in the order the wizard shows the fields.
   async function setup(s = {}) {
+    const all = await Promise.all([radicaleSetup(s), icloudSetup(s), feedsSetup(s)]);
+    return all.find(r => !r.ok) ?? { ok: true };
+  }
+  async function icloudSetup(s) {
+    if (!s.icloud_user && !s.icloud_password) return { ok: true };
+    if (!s.icloud_user) return { ok: false, error: '有填 App 專用密碼，也要填 Apple ID', field: 'icloud_user' };
+    if (!s.icloud_password) return { ok: false, error: '有填 Apple ID，也要填 App 專用密碼', field: 'icloud_password' };
+    try {
+      await icloudReaders({ url: icloud, user: s.icloud_user, password: s.icloud_password, label: 'iCloud' });
+      return { ok: true };
+    } catch (e) {
+      if (!(e instanceof CalDavError)) throw e;
+      return e.status === 401
+        ? { ok: false, error: 'iCloud 的 Apple ID 或 App 專用密碼不對。要用 App 專用密碼，不是登入 Apple ID 的密碼', field: 'icloud_password' }
+        : { ok: false, error: e.message, field: 'icloud_user' };
+    }
+  }
+  async function feedsSetup(s) {
+    const urls = feedUrls(s.ics_urls);
+    const bad = urls.findIndex(u => !validFeedUrl(u));
+    if (bad >= 0) return { ok: false, error: `第 ${bad + 1} 個訂閱網址格式不對，要用 https:// 或 webcal:// 開頭`, field: 'ics_urls' };
+    // A copy fetched in the last 15 minutes counts; a new address is fetched now. /health can come often.
+    const errors = await Promise.all(urls.map(u => feeds.get(u).then(f => f.error, e => e.message)));
+    const i = errors.findIndex(Boolean);
+    return i < 0 ? { ok: true } : { ok: false, error: `第 ${i + 1} 個訂閱網址讀不到：${errors[i]}`, field: 'ics_urls' };
+  }
+  async function radicaleSetup(s) {
     const field = ['caldav_url', 'caldav_user', 'caldav_password'].find(k => !s[k]);
     if (field) return { ok: false, error: '還沒填完 Radicale 的網址、帳號和密碼', field };
     if (!URL.canParse(s.caldav_url)) return { ok: false, error: '網址格式不對', field: 'caldav_url' };
@@ -308,10 +415,11 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR) {
         if (!c) return callout('warn', SETUP);
         const now = clock(), days = daysOf(settings());
         try {
-          const { tz, events } = await load(c,
+          const { tz, events, notes } = await load(c,
             tz => zonedToUtc(localTime(now, tz).slice(0, 10), tz),
-            tz => { let d = localTime(now, tz).slice(0, 10); for (let i = 0; i < days; i++) d = nextDay(d); return zonedToUtc(d, tz); });
-          return { updated_at: now.toISOString(), view: upcomingView(events, { now, tz, days }) };
+            tz => { let d = localTime(now, tz).slice(0, 10); for (let i = 0; i < days; i++) d = nextDay(d); return zonedToUtc(d, tz); },
+            secrets);
+          return { updated_at: now.toISOString(), view: upcomingView(events, { now, tz, days, notes }) };
         } catch (e) {
           if (e instanceof CalDavError && e.status === 401) return callout('error', 'Radicale 帳號或密碼錯誤，到 Jarvis 市集頁的「已安裝」更新「帳號」和「密碼」');
           throw e; // non-2xx: the host keeps showing the last snapshot

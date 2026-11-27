@@ -381,3 +381,158 @@ test('settings: form, validation, saved values used by the card; a broken file m
   fs.writeFileSync(path.join(appDir, 'settings.json'), '{broken');
   assert.equal((await cards.upcoming()).view.children.filter(c => c.title).length, 2); // days back to 3, tz back to Taipei
 });
+
+// --- other sources (v0.5, decisions/0003): read-only iCloud and subscribed feeds next to Radicale ---
+
+let icloudBase, feedBase, icloudMode, feedHits, closeOthers;
+const ICLOUD_EVENTS = ics(['UID:ic-weekly', 'DTSTART;TZID=Asia/Taipei:20261116T103000', 'DTEND;TZID=Asia/Taipei:20261116T113000',
+  'RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4', 'SUMMARY:iCloud 會議']);
+const FEED = ['BEGIN:VCALENDAR', 'X-WR-CALNAME:台灣假日', 'BEGIN:VEVENT', 'UID:holiday', 'DTSTART;VALUE=DATE:20261117', 'SUMMARY:補假',
+  'END:VEVENT', 'BEGIN:VEVENT', 'UID:standup', 'DTSTART;TZID=Asia/Taipei:20261116T100000', 'DTEND;TZID=Asia/Taipei:20261116T110000',
+  'SUMMARY:站會（訂閱裡也有）', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+const xmlEsc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+function icloudHandler(req, res) {
+  if (icloudMode === 'down') return res.writeHead(503).end();
+  if (req.headers.authorization !== 'Basic ' + Buffer.from('me@icloud.com:app-pw').toString('base64')) return res.writeHead(401).end();
+  const ms = b => res.writeHead(207).end(multistatus(b));
+  const go = () => {
+    if (req.method === 'PROPFIND' && req.url === '/') return ms('<response><href>/</href><propstat><prop><current-user-principal><href>/123/principal/</href></current-user-principal></prop></propstat></response>');
+    if (req.method === 'PROPFIND' && req.url === '/123/principal/') return ms(`<response><href>/123/principal/</href><propstat><prop><C:calendar-home-set><href>${icloudBase}/123/calendars/</href></C:calendar-home-set></prop></propstat></response>`);
+    if (req.method === 'PROPFIND' && req.url === '/123/calendars/') return ms(
+      '<response><href>/123/calendars/</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response>' +
+      '<response><href>/123/calendars/work/</href><propstat><prop><displayname>工作</displayname><resourcetype><collection/><C:calendar/></resourcetype>' +
+      '<C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set><getctag xmlns="http://calendarserver.org/ns/">w1</getctag></prop></propstat></response>' +
+      '<response><href>/123/calendars/tasks/</href><propstat><prop><displayname>提醒事項</displayname><resourcetype><collection/><C:calendar/></resourcetype>' +
+      '<C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set></prop></propstat></response>');
+    // iCloud may ignore <C:expand>: the master comes back with its RRULE.
+    if (req.method === 'REPORT' && req.url === '/123/calendars/work/') return ms(`<response><href>/123/calendars/work/x.ics</href><propstat><prop><getetag>"i1"</getetag><C:calendar-data>${xmlEsc(ICLOUD_EVENTS)}</C:calendar-data></prop></propstat></response>`);
+    res.writeHead(404).end(); // includes a REPORT on the reminders list, which would fail the test
+  };
+  if (icloudMode === 'slow') setTimeout(go, 400); else go();
+}
+function feedHandler(req, res) {
+  feedHits.push({ url: req.url, inm: req.headers['if-none-match'] });
+  if (req.url !== '/holidays.ics') return res.writeHead(404).end();
+  if (req.headers['if-none-match'] === '"f1"') return res.writeHead(304).end();
+  res.writeHead(200, { 'content-type': 'text/calendar', etag: '"f1"' }).end(FEED);
+}
+before(async () => {
+  const serve = h => new Promise(r => { const s = http.createServer((req, res) => { req.resume().on('end', () => h(req, res)); }).listen(0, '127.0.0.1', () => r(s)); });
+  const [a, b] = await Promise.all([serve(icloudHandler), serve(feedHandler)]);
+  icloudBase = `http://127.0.0.1:${a.address().port}`;
+  feedBase = `http://127.0.0.1:${b.address().port}`;
+  closeOthers = () => { a.close(); b.close(); };
+});
+beforeEach(() => { icloudMode = 'ok'; feedHits = []; });
+after(() => closeOthers?.());
+
+const everything = () => ({ ...good(), icloud_user: 'me@icloud.com', icloud_password: 'app-pw', ics_urls: `${feedBase}/holidays.ics` });
+const withSources = (opts = {}, clock = () => now) => {
+  const p = app(clock, appDir, { icloud: icloudBase + '/', budget: 250, ...opts });
+  return {
+    setup: s => p.setup(s),
+    cards: { upcoming: () => p.cards.upcoming(secrets) },
+    tools: Object.fromEntries(Object.entries(p.tools).map(([k, f]) => [k, input => f(input, secrets)])),
+  };
+};
+
+test('sources: iCloud (expanded here) and a feed join Radicale, marked read-only; one copy of an event in two places', async () => {
+  secrets = everything();
+  const { tools } = withSources({ budget: 2000 });
+  const list = (await tools['calendar.list']({ from: '2026-11-16', to: '2026-11-18' })).result;
+  assert.deepEqual(list.map(e => [e.uid, e.start, e.calendar, e.source, e.readonly]), [
+    ['standup', '2026-11-16T10:00', '個人', 'radicale', false], // the feed's copy of it is dropped
+    ['ic-weekly', '2026-11-16T10:30', '工作', 'icloud', true],
+    ['holiday', '2026-11-17', '台灣假日', 'ics', true],
+    ['weekly', '2026-11-18T10:00', '個人', 'radicale', false],
+    ['ic-weekly', '2026-11-18T10:30', '工作', 'icloud', true],
+  ]);
+  assert.equal(list.find(e => e.uid === 'ic-weekly').recurring, true);
+  // COUNT=4 on Mondays and Wednesdays: 16, 18, 23, 25 November, all in the month view
+  const m = await tools['calendar.month']({ month: '2026-11' });
+  const cell = d => m.view.children[1].children[0].days.find(x => x.date === d).items.map(i => i.text);
+  assert.deepEqual([cell('2026-11-17'), cell('2026-11-25'), cell('2026-11-30')], [['補假'], ['iCloud 會議'], []]);
+});
+
+test('sources: an iCloud meeting over a Radicale event is a conflict; its details say where to change it', async () => {
+  secrets = everything();
+  const { tools, cards } = withSources({ budget: 2000 });
+  const today = (await cards.upcoming()).view.children.find(c => c.type === 'agenda').items;
+  assert.deepEqual(today.map(i => [i.text, i.tone]), [['站會', 'error'], ['iCloud 會議', 'error']]);
+  const e = await tools['calendar.event']({ uid: 'ic-weekly', start: '2026-11-16T10:30' });
+  assert.deepEqual([e.result.source, e.result.readonly], ['icloud', true]);
+  assert.equal(e.view.children[1].text, '這個行程來自 iCloud，請在 iPhone 修改');
+  assert.ok(e.view.children[2].items.some(i => i.value === '工作（iCloud）'));
+  assert.deepEqual(e.view.children.at(-1).children.map(b => b.label), ['回到月曆']);
+  await assert.rejects(tools['calendar.update']({ uid: 'ic-weekly', title: 'x' }), /來自 iCloud/);
+  await assert.rejects(tools['calendar.delete']({ uid: 'holiday' }), /訂閱的行事曆/);
+  // only Radicale's calendars can be written to, and there's one
+  assert.equal((await tools['calendar.form']({ date: '2026-11-20' })).view.children.some(c => c.name === 'calendar'), false);
+});
+
+test('sources: iCloud down or slow leaves Radicale alone and says so; a wrong app password asks for a new one', async () => {
+  secrets = { ...good(), icloud_user: 'me@icloud.com', icloud_password: 'app-pw' };
+  const s = withSources();
+  icloudMode = 'down';
+  let view = (await s.cards.upcoming()).view;
+  assert.deepEqual(view.children.filter(c => c.type === 'agenda')[0].items.map(i => i.text), ['站會 · 進行中']);
+  assert.equal(view.children.at(-1).text, 'iCloud 暫時連不到');
+
+  icloudMode = 'ok';
+  await s.cards.upcoming(); // a good read to fall back on
+  icloudMode = 'slow';
+  view = (await s.cards.upcoming()).view;
+  assert.equal(view.children.at(-1).text, 'iCloud 回應比較慢，先顯示上次的資料');
+  assert.ok(view.children.some(c => c.type === 'agenda' && c.items.some(i => i.text === 'iCloud 會議')));
+
+  icloudMode = 'ok';
+  secrets = { ...secrets, icloud_password: 'wrong' };
+  view = (await withSources().cards.upcoming()).view;
+  assert.deepEqual([view.children.at(-1).type, view.children.at(-1).tone], ['callout', 'warn']);
+  assert.match(view.children.at(-1).text, /App 專用密碼/);
+  assert.doesNotMatch(JSON.stringify(view), /wrong|app-pw/);
+});
+
+test('feeds: kept in DATA_DIR under a hash, used after a restart, fetched again only when stale (304)', async () => {
+  secrets = { ...good(), ics_urls: `${feedBase}/holidays.ics` };
+  await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });
+  assert.equal(feedHits.length, 1);
+  const files = fs.readdirSync(path.join(appDir, 'feeds'));
+  assert.deepEqual(files.map(f => f.replace(/^[\da-f]{32}/, '#')).sort(), ['#.ics', '#.json']);
+  assert.doesNotMatch(fs.readFileSync(path.join(appDir, 'feeds', files.find(f => f.endsWith('.json'))), 'utf8'), /127\.0\.0\.1|holidays/);
+
+  // restart: the disk copy is fresh, nothing fetched
+  const r = await withSources().tools['calendar.list']({ from: '2026-11-17' });
+  assert.deepEqual([r.result.map(e => e.title), feedHits.length], [['補假'], 1]);
+
+  // 20 minutes later: shown at once from the copy, checked in the background with its ETag
+  const later = withSources({}, () => new Date(+now + 20 * 60e3));
+  assert.deepEqual((await later.tools['calendar.list']({ from: '2026-11-17' })).result.map(e => e.title), ['補假']);
+  for (let i = 0; i < 50 && feedHits.length < 2; i++) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(feedHits[1], { url: '/holidays.ics', inm: '"f1"' });
+});
+
+test('feeds: a broken address never fails the card; glued-together addresses are split', async () => {
+  secrets = { ...good(), ics_urls: `${feedBase}/gone.ics${feedBase}/holidays.ics` };
+  const r = await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });
+  assert.deepEqual(r.result.map(e => e.uid), ['holiday']);
+  assert.equal(r.notice, '有一個訂閱的行事曆讀不到：網址失效了，可能被重設過');
+  assert.doesNotMatch(r.notice, /gone|127/);
+});
+
+test('setup: optional sources are tested only when filled in, and point at their own field', async () => {
+  const s = sec => withSources().setup(sec);
+  assert.deepEqual(await s(good()), { ok: true });
+  assert.deepEqual(await s(everything()), { ok: true });
+  const field = async sec => (await s(sec)).field;
+  assert.equal(await field({ ...good(), icloud_user: 'me@icloud.com' }), 'icloud_password');
+  assert.equal(await field({ ...good(), icloud_password: 'app-pw' }), 'icloud_user');
+  const bad = await s({ ...everything(), icloud_password: 'nope' });
+  assert.deepEqual([bad.field, /App 專用密碼/.test(bad.error), /nope/.test(bad.error)], ['icloud_password', true, false]);
+  const feed = await s({ ...good(), ics_urls: `${feedBase}/holidays.ics ftp://x` });
+  assert.deepEqual([feed.field, feed.error], ['ics_urls', '第 2 個訂閱網址格式不對，要用 https:// 或 webcal:// 開頭']);
+  const gone = await s({ ...good(), ics_urls: `${feedBase}/gone.ics` });
+  assert.deepEqual([gone.field, gone.error], ['ics_urls', '第 1 個訂閱網址讀不到：網址失效了，可能被重設過']);
+  // Radicale is still checked first
+  assert.equal(await field({ ...everything(), caldav_password: 'nope' }), 'caldav_password');
+});

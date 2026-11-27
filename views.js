@@ -11,6 +11,12 @@ const md = ymd => `${+ymd.slice(5, 7)}/${+ymd.slice(8, 10)}`;
 const mdw = ymd => `${md(ymd)}（${wd(ymd)}）`;
 const STATE_LABEL = { cancelled: '已取消', conflict: '時間衝突', tentative: '未確認', ongoing: '進行中', ended: '已結束', normal: '一般' };
 
+// Read-only sources (decisions/0003): where the event came from, and where to change it.
+const SOURCE_LABEL = { icloud: 'iCloud', ics: '訂閱' };
+export const readonlyText = kind => (kind === 'icloud' ? '這個行程來自 iCloud，請在 iPhone 修改' : '這個行程來自訂閱的行事曆，不能在這裡修改');
+// Lines under the card or the month for a source that is missing or out of date: muted, or a warn callout.
+const noteViews = (notes = []) => notes.map(n => (n.tone === 'warn' ? { type: 'callout', tone: 'warn', text: n.text } : { type: 'text', text: n.text, tone: 'muted' }));
+
 // Local 'YYYY-MM-DD' days an event touches (end exclusive); a zero-length event sits on its start day.
 function daysOf(ev, tz) {
   const first = localTime(ev.start, tz).slice(0, 10);
@@ -50,7 +56,7 @@ const agendaItem = (ev, day, tz) => ({
 });
 
 // §6 `upcoming`, narrow layout.
-export function upcomingView(events, { now = new Date(), tz, days = 3, max = 8 }) {
+export function upcomingView(events, { now = new Date(), tz, days = 3, max = 8, notes }) {
   const today = localTime(now, tz).slice(0, 10);
   const keys = [today];
   while (keys.length < days) keys.push(nextDay(keys.at(-1)));
@@ -69,6 +75,7 @@ export function upcomingView(events, { now = new Date(), tz, days = 3, max = 8 }
   }
   if (!shown) children.push({ type: 'text', text: `接下來 ${days} 天沒有行程`, tone: 'muted' });
   if (hidden) children.push({ type: 'text', text: `還有 ${hidden} 個行程，打開月曆查看`, tone: 'muted' });
+  children.push(...noteViews(notes));
   return { type: 'stack', children };
 }
 
@@ -78,7 +85,7 @@ const monthDays = ym => { const out = []; for (let d = ym + '-01'; d.startsWith(
 const RANK = ['error', 'warn', 'accent'];
 
 // §7 `calendar.month`. `events` should cover the whole month. Without `date`, today if it's in `month`, else the 1st.
-export function monthView(events, { now = new Date(), tz, month, date }) {
+export function monthView(events, { now = new Date(), tz, month, date, notes }) {
   const today = localTime(now, tz).slice(0, 10);
   month ??= (date ?? today).slice(0, 7);
   date ??= today.startsWith(month) ? today : month + '-01';
@@ -122,6 +129,7 @@ export function monthView(events, { now = new Date(), tz, month, date }) {
       { type: 'badge', text: '時間衝突', tone: 'error' }, { type: 'badge', text: '已取消', tone: 'muted' },
       { type: 'text', text: '底色＝全天', tone: 'muted' },
     ] },
+    ...noteViews(notes),
   ] };
 }
 
@@ -136,20 +144,24 @@ function span(ev, tz) {
 }
 
 // §8 `calendar.event`. `ev` must come from the same day's events so conflicts are known; pass `all` for that.
+// Events from iCloud or a subscription are read-only: the calendar says where from, and there's no edit or delete.
 export function eventView(ev, { now = new Date(), tz, all = [ev] }) {
   const c = classify(all, now).find(e => e.uid === ev.uid && +e.start === +ev.start) ?? classify([ev], now)[0];
+  const from = SOURCE_LABEL[c.source];
+  const locked = c.readonly || c.recurring;
   return { type: 'stack', children: [
     { type: 'text', text: c.title || '（無標題）', title: true, ...(c.tone && { tone: c.tone }) },
-    ...(c.recurring ? [{ type: 'callout', tone: 'muted', text: '這是重複行程，請在 iPhone 修改' }] : []),
+    ...(c.readonly ? [{ type: 'callout', tone: 'muted', text: readonlyText(c.source) }]
+      : c.recurring ? [{ type: 'callout', tone: 'muted', text: '這是重複行程，請在 iPhone 修改' }] : []),
     { type: 'fields', items: [
       { label: '時間', value: span(c, tz) },
       ...(c.location ? [{ label: '地點', value: c.location }] : []),
-      ...(c.calendar ? [{ label: '行事曆', value: c.calendar }] : []),
+      ...(c.calendar ? [{ label: '行事曆', value: from ? `${c.calendar}（${from}）` : c.calendar }] : []),
       { label: '狀態', value: STATE_LABEL[c.state] },
     ] },
     ...(c.description ? [{ type: 'text', text: c.description, pre: true }] : []),
     { type: 'row', align: 'end', children: [
-      ...(c.recurring ? [] : [
+      ...(locked ? [] : [
         { type: 'button', label: '編輯', action: { tool: 'calendar.form', input: { uid: c.uid } } },
         { type: 'button', label: '刪除', style: 'danger', confirm: `刪除「${c.title || '（無標題）'}」？`, action: { tool: 'calendar.delete', input: { uid: c.uid, ...(c.etag && { etag: c.etag }) } } },
       ]),

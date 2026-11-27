@@ -1,6 +1,8 @@
 // CalDAV client and the slice of iCalendar this plugin reads (spec §2 讀取/時區, §5 狀態). No dependencies.
-// creds = { url, user, password } (the three secrets). Error messages never include them or the URL.
+// creds = { url, user, password, label? }: Radicale's three secrets, or another CalDAV server (iCloud) with `label`
+// naming it in error messages. Error messages never include the credentials or the URL.
 import { randomUUID } from 'node:crypto';
+import { recur } from './rrule.js';
 
 export class CalDavError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -8,7 +10,7 @@ export class CalDavError extends Error {
 
 const NS = 'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/"';
 
-async function dav(method, url, { user, password }, body, { headers = { depth: '1', 'content-type': 'application/xml; charset=utf-8' }, ok = [207] } = {}) {
+async function dav(method, url, { user, password, label: who = 'Radicale' }, body, { headers = { depth: '1', 'content-type': 'application/xml; charset=utf-8' }, ok = [207] } = {}) {
   let res;
   try {
     res = await fetch(url, {
@@ -16,11 +18,11 @@ async function dav(method, url, { user, password }, body, { headers = { depth: '
       headers: { authorization: 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64'), ...headers },
     });
   } catch (e) {
-    throw new CalDavError(0, e.name === 'TimeoutError' ? '連線 Radicale 逾時' : '無法連線 Radicale');
+    throw new CalDavError(0, e.name === 'TimeoutError' ? `連線 ${who} 逾時` : `無法連線 ${who}`);
   }
-  if (res.status === 401) throw new CalDavError(401, 'Radicale 帳號或密碼錯誤');
+  if (res.status === 401) throw new CalDavError(401, `${who} 帳號或密碼錯誤`);
   if (res.status === 412) throw new CalDavError(412, '行程在別處被改過');
-  if (!ok.includes(res.status)) throw new CalDavError(res.status, `Radicale 回應 ${res.status}`);
+  if (!ok.includes(res.status)) throw new CalDavError(res.status, `${who} 回應 ${res.status}`);
   return res.text();
 }
 
@@ -40,18 +42,36 @@ const unxml = (s = '') => {
 // `url` may be the user's calendar home or a single calendar; both come back as a list.
 // `version` is the calendar's ctag (or sync-token): it changes whenever anything in the calendar does, so cached
 // events stay valid while it doesn't. null when the server sends neither.
+// Calendars that can't hold events (iCloud's reminder lists) are left out.
 export async function listCalendars(creds) {
   const xml = await dav('PROPFIND', creds.url, creds,
     `<?xml version="1.0" encoding="utf-8"?><D:propfind ${NS}><D:prop><D:displayname/><D:resourcetype/><C:calendar-timezone/>` +
-    `<CS:getctag/><D:sync-token/></D:prop></D:propfind>`);
+    `<C:supported-calendar-component-set/><CS:getctag/><D:sync-token/></D:prop></D:propfind>`);
   return els(xml, 'response').flatMap(r => {
     if (!els(els(r, 'resourcetype')[0] ?? '', 'calendar').length) return [];
+    const comps = els(r, 'supported-calendar-component-set')[0];
+    if (comps && /<(?:[\w-]+:)?comp\b/.test(comps) && !/name\s*=\s*["']VEVENT["']/i.test(comps)) return [];
     const href = new URL(unxml(els(r, 'href')[0]).trim(), creds.url).href;
     const name = unxml(els(r, 'displayname')[0]).trim() || decodeURIComponent(href.split('/').filter(Boolean).pop());
     const timezone = unxml(els(r, 'calendar-timezone')[0]).match(/^TZID:(.+)$/m)?.[1].trim();
     const version = unxml(els(r, 'getctag')[0]).trim() || unxml(els(r, 'sync-token')[0]).trim() || null;
     return [{ href, name, timezone, version }];
   });
+}
+
+// The calendar home behind a server's root (RFC 6764 §6: current-user-principal → calendar-home-set), for servers
+// like iCloud where the person only knows the host. A URL that is already a home (no principal) comes back as is.
+export async function discoverHome(creds) {
+  const one = { depth: '0', 'content-type': 'application/xml; charset=utf-8' };
+  const href = (xml, prop, base) => {
+    const h = unxml(els(els(xml, prop)[0] ?? '', 'href')[0]).trim();
+    return h ? new URL(h, base).href : null;
+  };
+  const ask = (url, prop) => dav('PROPFIND', url, creds,
+    `<?xml version="1.0" encoding="utf-8"?><D:propfind ${NS}><D:prop><${prop}/></D:prop></D:propfind>`, { headers: one });
+  const principal = href(await ask(creds.url, 'D:current-user-principal'), 'current-user-principal', creds.url);
+  if (!principal) return creds.url;
+  return href(await ask(principal, 'C:calendar-home-set'), 'calendar-home-set', principal) ?? principal;
 }
 
 // MKCALENDAR (RFC 4791 §5.3.1) an event calendar called `name` under the account root `creds.url`; returns its href.
@@ -64,17 +84,21 @@ export async function makeCalendar(creds, name) {
   return href;
 }
 
-// Radicale expands recurring events into one VEVENT per occurrence, so no RRULE handling here.
+// Radicale expands recurring events into one VEVENT per occurrence. A server that ignores <C:expand> sends the
+// RRULE back, and occurrences() expands it here instead; one that refuses it gets asked again without.
 // Each event carries its resource's `etag`, so a later write can tell whether it changed since (§2 寫入).
 export async function fetchEvents(cal, creds, from, to, tz) {
   const t = d => d.toISOString().replace(/[-:]|\.\d+/g, '');
   const range = `start="${t(from)}" end="${t(to)}"`;
-  const xml = await dav('REPORT', cal.href, creds,
-    `<?xml version="1.0" encoding="utf-8"?><C:calendar-query ${NS}><D:prop><D:getetag/><C:calendar-data><C:expand ${range}/></C:calendar-data></D:prop>` +
-    `<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range ${range}/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`);
+  const query = data => `<?xml version="1.0" encoding="utf-8"?><C:calendar-query ${NS}><D:prop><D:getetag/>${data}</D:prop>` +
+    `<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range ${range}/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`;
+  const xml = await dav('REPORT', cal.href, creds, query(`<C:calendar-data><C:expand ${range}/></C:calendar-data>`)).catch(e => {
+    if (e instanceof CalDavError && [400, 403, 415, 501].includes(e.status)) return dav('REPORT', cal.href, creds, query('<C:calendar-data/>'));
+    throw e;
+  });
   return els(xml, 'response').flatMap(r => {
     const etag = unxml(els(r, 'getetag')[0]).trim() || undefined;
-    return parseEvents(unxml(els(r, 'calendar-data')[0]), tz).map(e => ({ ...e, calendar: cal.name, etag }));
+    return occurrences(unxml(els(r, 'calendar-data')[0]), from, to, tz).map(e => ({ ...e, calendar: cal.name, etag }));
   });
 }
 
@@ -128,7 +152,10 @@ function time(p, tz) {
   try { return zonedToUtc(local, p.params.TZID ?? tz); } catch { return zonedToUtc(local, tz); }
 }
 
-export function parseEvents(ics, tz) {
+// Raw VEVENT properties ({NAME: {value, params}}). EXDATE and RDATE may repeat, so they come back as lists;
+// every other property keeps its last value. VEVENTs without DTSTART are dropped.
+const MULTI = new Set(['EXDATE', 'RDATE']);
+export function parseComponents(ics) {
   const out = [];
   let ev = null, depth = 0;
   for (const line of ics.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)) {
@@ -137,12 +164,91 @@ export function parseEvents(ics, tz) {
     const [, rawName, rawParams, value] = m;
     const name = rawName.toUpperCase();
     if (name === 'BEGIN') { if (ev) depth++; else if (value.trim() === 'VEVENT') { ev = {}; depth = 1; } continue; }
-    if (name === 'END') { if (ev && --depth === 0) { out.push(toEvent(ev, tz)); ev = null; } continue; }
+    if (name === 'END') { if (ev && --depth === 0) { if (ev.DTSTART) out.push(ev); ev = null; } continue; }
     if (!ev || depth !== 1) continue; // skip VCALENDAR/VTIMEZONE props and nested VALARMs
     const params = Object.fromEntries([...rawParams.matchAll(/;([\w-]+)=("[^"]*"|[^;]*)/g)]
       .map(([, k, v]) => [k.toUpperCase(), v.replace(/^"|"$/g, '')]));
-    ev[name] = { value, params };
+    if (MULTI.has(name)) (ev[name] ??= []).push({ value, params }); else ev[name] = { value, params };
   }
+  return out;
+}
+export const parseEvents = (ics, tz) => parseComponents(ics).map(p => toEvent(p, tz));
+
+// The events of `ics` (text, or parseComponents() output) overlapping [from, to), recurring ones expanded by
+// rrule.js. An occurrence with a RECURRENCE-ID override shows the override; EXDATEs are left out; a rule rrule.js
+// doesn't support shows only its first occurrence. All-day occurrences are dates in `tz`, as in toEvent().
+export function occurrences(ics, from, to, tz) {
+  const comps = typeof ics === 'string' ? parseComponents(ics) : ics;
+  const masters = new Map();
+  for (const p of comps) if ((p.RRULE || p.RDATE) && !p['RECURRENCE-ID']) masters.set(text(p.UID), p);
+  const overrides = new Map();
+  const out = [];
+  for (const p of comps) {
+    const uid = text(p.UID);
+    if (masters.get(uid) === p) continue;
+    if (p['RECURRENCE-ID'] && masters.has(uid)) (overrides.get(uid) ?? overrides.set(uid, []).get(uid)).push(p);
+    else out.push(toEvent(p, tz));
+  }
+  for (const [uid, p] of masters) out.push(...expand(p, overrides.get(uid) ?? [], from, to, tz));
+  return out.filter(e => e.start < to && (e.end > from || (+e.end === +e.start && e.start >= from)));
+}
+
+const validZone = z => { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; } };
+// 'YYYYMMDD[THHMMSS[Z]]' → 'YYYY-MM-DDTHH:MM:SS' as written (no zone applied).
+const wall = v => {
+  const m = v.match(/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d))?/);
+  return m && `${m[1]}-${m[2]}-${m[3]}T${m[4] ?? '00'}:${m[5] ?? '00'}:${m[6] ?? '00'}`;
+};
+
+function expand(p, overrides, from, to, tz) {
+  const base = toEvent(p, tz);
+  const { allday } = base;
+  // The rule runs in DTSTART's own zone: UTC for '...Z', its TZID if known, else the display zone (as in time()).
+  const id = p.DTSTART.params.TZID;
+  const zone = /Z$/.test(p.DTSTART.value) ? 'UTC' : id && validZone(id) ? id : tz;
+  const start = wall(p.DTSTART.value);
+  const length = +base.end - +base.start;
+  const days = allday ? Math.round(length / 864e5) : 0;
+  // An occurrence's identity, for EXDATE and RECURRENCE-ID: its date (all-day) or its instant.
+  const keyOf = q => (allday ? wall(q.value).slice(0, 10) : +time(q, tz));
+  const keyLocal = local => (allday ? local.slice(0, 10) : +zonedToUtc(local, zone));
+  const excluded = new Set((p.EXDATE ?? []).flatMap(q => q.value.split(',').filter(wall).map(value => keyOf({ value, params: q.params }))));
+  const replaced = new Map(overrides.map(o => [keyOf(o['RECURRENCE-ID']), o]));
+
+  const u = p.RRULE?.value.split(';').find(x => /^UNTIL=/i.test(x))?.slice(6);
+  const until = !u || !wall(u) ? null : u.length === 8 ? { day: wall(u).slice(0, 10) } : /Z$/.test(u) ? { at: Date.parse(wall(u) + 'Z') } : { local: wall(u) };
+  const untilOk = local => !until || (until.day ? local.slice(0, 10) <= until.day : until.at ? +zonedToUtc(local, zone) <= until.at : local <= until.local);
+  // Days in the rule's zone that can hold an occurrence overlapping [from, to).
+  const firstDay = localTime(new Date(+from - length - 864e5), zone).slice(0, 10), lastDay = localTime(to, zone).slice(0, 10);
+  const starts = p.RRULE ? recur(p.RRULE.value, start, firstDay, lastDay, untilOk) : [start];
+  if (!starts) return [{ ...base, recurring: true }];
+  for (const q of p.RDATE ?? []) {
+    if (q.params.VALUE === 'PERIOD') continue;
+    for (const value of q.value.split(',')) {
+      const w = wall(value);
+      if (!w) continue;
+      const local = /Z$/.test(value) ? localTime(new Date(w + 'Z'), zone) : allday ? w.slice(0, 10) + start.slice(10) : w;
+      if (!starts.includes(local)) starts.push(local);
+    }
+  }
+  const out = [];
+  for (const local of starts) {
+    const key = keyLocal(local);
+    if (excluded.has(key)) continue;
+    const o = replaced.get(key);
+    if (o) { replaced.delete(key); out.push({ ...toEvent(o, tz), recurring: true }); continue; }
+    if (allday) {
+      let d = local.slice(0, 10);
+      const s = zonedToUtc(d, tz);
+      for (let i = 0; i < days; i++) d = nextDay(d);
+      out.push({ ...base, start: s, end: zonedToUtc(d, tz), recurring: true });
+    } else {
+      const s = zonedToUtc(local, zone);
+      out.push({ ...base, start: s, end: new Date(+s + length), recurring: true });
+    }
+  }
+  // Overrides whose original slot is outside the window may have been moved into it.
+  for (const o of replaced.values()) out.push({ ...toEvent(o, tz), recurring: true });
   return out;
 }
 

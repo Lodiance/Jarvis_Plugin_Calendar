@@ -1,7 +1,7 @@
 # calendar — 主規格
 
 版本：v0.1（2026-11-16 設計定案，來源是 Jarvis 主程式 ADR 0012 和當天的討論）
-狀態：v0.4 已實作（0.4.2，2026-11-26），依循主程式的 plugin 規格 0.5；只對假 Radicale 測過，還沒在 nas 實裝。
+狀態：v0.5 已實作（0.5.0，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
 
 協定以 Jarvis repo 的 `spec/plugin-spec.md` 為準。名稱或行為和 `plugin-spec.md` 不同時，以 `plugin-spec.md` 為準，並回頭修正本文件。
 
@@ -10,12 +10,14 @@
 - Jarvis 讀得到使用者的行事曆，也能透過 AI 操作（新增、修改、刪除）。
 - Dashboard 上一眼看到今天和接下來幾天的行程；需要時展開成月曆，看得出每天有什麼、哪些狀態要注意。
 - 行程放在 nas 上自架的 Radicale（CalDAV）。iPhone 內建行事曆也直接同步 Radicale，兩邊看到同一份資料。
+- iPhone 上的其他行事曆（iCloud、Google、訂閱的行事曆）也一起顯示，但只能看（v0.5，§2「其他來源」）。
 
 ### 非目標
 
-- 不在 plugin 存行程副本：Radicale 是唯一來源。
+- 不在 plugin 存 Radicale 的行程副本：Radicale 是唯一來源。訂閱網址的整份 feed 例外，存在 `DATA_DIR` 當快取（§2）。
 - 不寄邀請、不處理與會者回覆（CalDAV scheduling／iTIP）。
-- 不做 OAuth。Google 行事曆之後用「iCal 格式私人網址」唯讀讀取（§11）。
+- 不做 OAuth。Google 行事曆用「iCal 格式的私人網址」唯讀讀取（§2「其他來源」）。
+- 不寫入其他來源：iCloud 和訂閱的行程只能看，新增的行程一律存進 Radicale。
 - 不做提醒或推播：提醒交給 iPhone 的原生提醒。
 - 不建立、不刪除行事曆本身（collection），只動行程。唯一的例外：帳號底下一本都沒有時，測試連線會建一本（§3）。
 - 重複行程在 v0.x 只讀：要改請在 iPhone 上改（§8）。
@@ -26,18 +28,41 @@
 iPhone 行事曆 ──CalDAV（tailnet）──┐
                                    ├── Radicale（nas，~/app/radicale/，不屬於本 repo）
 Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
+                              │
+                              ├──CalDAV（唯讀）──> iCloud（caldav.icloud.com）
+                              └──HTTP GET（唯讀）──> 訂閱網址（Google 私人網址、webcal）
 ```
 
 - Radicale 是 nas 上的獨立服務，部署、備份由 Jarvis repo 的維運文件處理，不在本 repo。
-- 本 plugin 是 CalDAV 客戶端，不存行程。`DATA_DIR` 只放 `settings.json`（§4）。
-- 零 npm 依賴：Node ≥24 的 `fetch`、`Intl`、`node:test` 就夠。iCalendar 只解析和產生下面列到的欄位。
+- 本 plugin 是 CalDAV 客戶端，不存 Radicale 的行程。`DATA_DIR` 放 `settings.json`（§4）和訂閱網址的快取 `feeds/`（下方「其他來源」）。
+- 零 npm 依賴：Node ≥24 的 `fetch`、`Intl`、`node:test` 就夠。iCalendar 只解析和產生下面列到的欄位；重複規則的展開也自己寫（`rrule.js`）。
 
 ### 讀取
 
 1. 用 `caldav_url` 做 `PROPFIND`（Depth 1）列出行事曆：取 `displayname`、`resourcetype` 含 `calendar` 的、`calendar-timezone`，以及版本 `getctag`（沒有就用 `sync-token`）。`caldav_url` 可以是使用者的行事曆根目錄，或直接指向單一行事曆。
 2. 每個行事曆做 `REPORT calendar-query`，一次查一整個月（顯示時區的月份），帶 `time-range` 和 `<C:expand>`，連同每筆的 `getetag`，請 Radicale 把重複行程展開成一筆一筆（時間會是 UTC）。plugin 不處理 RRULE。
 3. 解析 `VEVENT` 的 `UID`、`RECURRENCE-ID`、`SUMMARY`、`DTSTART`、`DTEND` 或 `DURATION`、`STATUS`、`LOCATION`、`DESCRIPTION`。`DTSTART;VALUE=DATE` 是全天行程。
-4. 快取（0.4.2）：plugin 在記憶體裡依「行事曆、時區、月份」記住查過的行程（最多 48 個月份）。每個請求都照第 1 步列一次行事曆，版本沒變就用快取，變了（iPhone 改過、或我們自己寫入）才重查那本行事曆的那個月。沒有版本的伺服器每次都重查。`calendar.month` 回應之後在背景先查前後各一個月，按「‹」「›」不用等。卡片另外還有主程式的 `ttl`。
+4. 快取（0.4.2）：plugin 在記憶體裡依「行事曆、時區、月份」記住查過的行程（最多 96 個月份，各來源共用）。每個請求都照第 1 步列一次行事曆，版本沒變就用快取，變了（iPhone 改過、或我們自己寫入）才重查那本行事曆的那個月。沒有版本的伺服器每次都重查。`calendar.month` 回應之後在背景先查前後各一個月，按「‹」「›」不用等。卡片另外還有主程式的 `ttl`。
+
+### 其他來源（v0.5，`decisions/0003`）
+
+| 來源 | 帳號密碼 | 怎麼讀 |
+|---|---|---|
+| iCloud | `icloud_user`（Apple ID）、`icloud_password`（App 專用密碼），兩個都填才讀 | CalDAV：對 `https://caldav.icloud.com/` 問 `current-user-principal`，再問 `calendar-home-set`，得到行事曆根目錄（記在記憶體裡）；之後照上面第 1–4 步。只放提醒事項的清單（`supported-calendar-component-set` 沒有 `VEVENT`）不列 |
+| 訂閱網址 | `ics_urls`：好幾個網址放一欄，用空白、換行或逗號隔開；黏在一起的從 `https://`、`http://`、`webcal://` 切開 | `GET` 整份 `.ics`（`webcal://` 換成 `https://`）。名稱用 feed 的 `X-WR-CALNAME`，沒有就用主機名稱 |
+
+- 都是唯讀，都是選填：沒填就不讀。主程式的帳號密碼欄位是單行、每個值最多 2000 字，大約放得下 10 個 Google 私人網址。
+- **重複行程**：伺服器送回來的資料裡還有 `RRULE` 時（訂閱網址一定是，iCloud 可能不支援 `<C:expand>`），由 `rrule.js` 展開。
+  支援 `FREQ` 為 `DAILY`／`WEEKLY`／`MONTHLY`／`YEARLY`，`INTERVAL`、`COUNT`、`UNTIL`、`BYDAY`（含序數）、`BYMONTHDAY`、`BYMONTH`、`BYSETPOS`、`WKST`，
+  以及 `EXDATE`、`RDATE`、`RECURRENCE-ID` 覆寫。在 `DTSTART` 自己的時區裡算（跨夏令時間時牆上時間不變）。不支援的規則只顯示第一次。
+  伺服器拒絕 `<C:expand>`（`400`、`403`、`415`、`501`）時，不帶 `expand` 再查一次。
+- **訂閱網址的快取**：整份 feed 存在 `DATA_DIR/feeds/<網址的 sha256>.ics`，旁邊的 `.json` 記 `ETag`、`Last-Modified` 和抓的時間；檔名和內容都不含網址（網址本身就是密碼）。
+  重開機後直接用。超過 15 分鐘才重抓，帶 `If-None-Match`／`If-Modified-Since`；有副本時先回副本，在背景重抓；重抓失敗後 1 分鐘內不再試。單一 feed 最大 20 MB。
+- **時間**：外部來源和 Radicale 同時開始，每個請求最多等 4 秒（主程式的上限是 8 秒），超過就用同一段時間上一次的結果，抓到的留給下一個請求。不另外跑背景計時器。
+- **合併**：所有來源的行程一起排、一起判斷衝突（§5）。同一個 `UID`、同一個開始時間出現在兩個地方時只留一筆，Radicale 的優先。
+- **讀不到時**：Radicale 的行程照常顯示，卡片和月曆最底下多一行說明（`muted`）：「iCloud 暫時連不到」「iCloud 回應比較慢，先顯示上次的資料」
+  「「台灣假日」暫時連不到，顯示的是上次的資料」「有一個訂閱的行事曆讀不到：網址失效了，可能被重設過」。iCloud 回 `401` 時改成 `callout`（`warn`）
+  「iCloud 的 Apple ID 或 App 專用密碼不對，到 Jarvis 市集頁的「已安裝」更新「Apple ID」和「App 專用密碼」」。訊息裡不放網址。`calendar.list` 把這幾行放在 `notice`。
 
 ### 寫入（v0.2）
 
@@ -57,8 +82,11 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 ## 3. 權限與帳號密碼
 
 ```json
-"permissions": { "network": true, "secrets": ["caldav_url", "caldav_user", "caldav_password"], "wiki": false }
+"permissions": { "network": true, "secrets": ["caldav_url", "caldav_user", "caldav_password", "icloud_user", "icloud_password", "ics_urls"], "wiki": false }
 ```
+
+- 後三個是 v0.5 的選填來源（§2「其他來源」）。主程式沒有「選填」的標記，所以標籤寫「（選填）」，`hint` 寫沒填會怎樣；精靈會把沒填的標成「未設定」，但不擋下一步，能不能過看 `setup`。
+  從 v0.4 更新時，新增的名稱算多要權限，要使用者確認；`caldav_*` 已經綁著 Radicale，「服務」那一步會跳過，精靈停在填帳號密碼那一步，可以填也可以直接下一步。
 
 - 帳號密碼由使用者在 Jarvis 填寫：nas 上是安裝精靈和市集頁的「已安裝」，PC 開發時是 `#/dev/plugins`。主程式每次請求都帶 `x-plugin-secrets` 標頭（UTF-8 JSON 再做 base64url），由 `plugin-kit.js`（`KIT_SPEC` 0.5）解析後交給 handler。
 - 只會帶已經設定的帳號密碼。缺任何一個時，卡片顯示 `callout`（`tone: warn`）「尚未設定 Radicale 連線，到 Jarvis 市集頁的「已安裝」填寫「Radicale 網址」「帳號」和「密碼」」（plugin-spec §1：叫使用者去改時寫市集頁和 `setup.secrets` 的標籤，不寫 `#/dev/plugins`、不放網址），工具回錯誤。
@@ -67,6 +95,8 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 - 服務（規格 0.5）：manifest 宣告 `services.caldav`，三個輸出 `url`、`user`、`password` 對應到三個帳號密碼。安裝精靈的「服務」那一步可以現在部署 Radicale 或選已部署的，精靈把值填進帳號密碼；也可以自己填，plugin 分不出來源（`decisions/0002`）。綁定是一欄一欄算的：使用者自己改過的那一欄就不再跟著服務的重設密碼更新（plugin-spec §2）。
 - 給使用者看的文字（`setup.notes`、標籤、提示、錯誤訊息）用白話，不寫 `jarvis-services` 這類技術詞（plugin-spec §2「使用者看得到的文字」）；`setup.notes` 也要寫自己填的方法，因為舊的主程式沒有「服務」那一步。
 - 安裝精靈（規格 0.4，v0.3）：manifest 的 `setup` 給三個帳號密碼加上標籤和網址範例，`settings` 指向 `calendar.settings`。`/health` 的 `setup` 由 `setup(secrets)` 回報：缺哪個帳號密碼就指那個欄位；網址格式不對、連不到、Radicale 回非 2xx 都指 `caldav_url`；`401` 指 `caldav_password`。錯誤訊息不帶帳號密碼。
+- 測試連線（v0.5）：Radicale、iCloud、訂閱網址同時測，回報第一個失敗的（照欄位順序）。iCloud 只填一個時指另一個欄位；`401` 指 `icloud_password`，說明要用 App 專用密碼；連不到指 `icloud_user`。
+  訂閱網址格式不對或讀不到指 `ics_urls`，說是第幾個；15 分鐘內抓過的副本算數，不重抓。沒填的來源不算錯。
 - 帳號底下沒有行事曆（剛部署的 Radicale 就是這樣）：`setup` 用 `MKCALENDAR` 在帳號底下建一本叫「行事曆」的事件行事曆，之後 iPhone 加入同一個帳號就看得到。只在一本都沒有時建，所以再測一次不會多建。建不起來（例如網址指到 Radicale 根目錄）才回錯誤並指 `caldav_url`。新建的行事曆沒有 `calendar-timezone`，所以要在精靈的設定那一步填時區，否則照 §2 用 `Europe/London`。
 
 ## 4. 設定（`DATA_DIR/settings.json`，v0.2）
@@ -75,7 +105,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 |---|---|---|
 | `timezone` | 見 §2 時區 | IANA 名稱，例如 `Asia/Taipei`。設定表單是下拉選單，只列常用的 20 個時區（主程式的 `select` 不能搜尋），加上「跟行事曆一樣」；之前存過、不在清單裡的也會列出來。AI 可以設任何 IANA 名稱 |
 | `days` | `3` | 卡片顯示今天起幾天（1–14） |
-| `calendar` | 第一個行事曆 | 新增行程時預設寫入的行事曆（`displayname` 或路徑） |
+| `calendar` | 第一個行事曆 | 新增行程時預設寫入的行事曆（`displayname` 或路徑）；只列 Radicale 的 |
 
 由 `calendar.settings` 寫入。檔案壞掉或不存在時用預設值，不讓卡片失敗。
 
@@ -129,6 +159,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 - `fields`：時間、地點、行事曆、狀態；備註用 `text`（`pre: true`）。
 - 按鈕（v0.2）：「編輯」→ `calendar.form { uid }`；「刪除」→ `calendar.delete { uid }`，`style: danger`，`confirm`「刪除「標題」？」；「回到月曆」→ `calendar.month { date }`。
 - 重複行程只顯示 `callout`（`muted`）「這是重複行程，請在 iPhone 修改」，沒有編輯和刪除。
+- 其他來源的行程（v0.5）：「行事曆」寫成「工作（iCloud）」「台灣假日（訂閱）」；`callout`（`muted`）「這個行程來自 iCloud，請在 iPhone 修改」或「這個行程來自訂閱的行事曆，不能在這裡修改」，沒有編輯和刪除。
 
 ## 9. 新增／編輯表單：`calendar.form`（v0.2）
 
@@ -154,13 +185,13 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 
 | 工具 | `risk` | `input` | 說明 | 版本 |
 |---|---|---|---|---|
-| `calendar.list` | `read` | `from`、`to`（`string`） | 給 AI：區間內的行程，`result` 是 `[{uid, start, end, allday, title, status, location, calendar, recurring}]`；區間最多 62 天 | v0.1 |
+| `calendar.list` | `read` | `from`、`to`（`string`） | 給 AI：區間內所有來源的行程，`result` 是 `[{uid, start, end, allday, title, status, location, calendar, recurring, source, readonly}]`（`source`：`radicale`／`icloud`／`ics`，v0.5）；區間最多 62 天；有來源讀不到時放在 `notice` | v0.1 |
 | `calendar.month` | `read` | `month`、`date`（`string`，都可省略） | 月曆對話框（§7） | v0.1 |
 | `calendar.event` | `read` | `uid`、`start`（`string`；重複行程用 `start` 指定哪一次） | 行程細節（§8） | v0.1 |
 | `calendar.form` | `read` | `date`、`uid`（`string`，都可省略） | 新增或編輯表單（§9） | v0.2 |
 | `calendar.create` | `internal` | `title`、`start`、`end`、`location`、`notes`、`calendar`（`string`）、`allday`（`boolean`） | 新增行程 | v0.2 |
-| `calendar.update` | `internal` | `uid`、選填的 `etag`（§2 寫入）加上和 `create` 相同的欄位（`calendar` 除外，不能換行事曆），只改有傳的 | 修改行程；重複行程拒絕 | v0.2 |
-| `calendar.delete` | `internal` | `uid`、選填的 `etag` | 刪除行程；重複行程拒絕 | v0.2 |
+| `calendar.update` | `internal` | `uid`、選填的 `etag`（§2 寫入）加上和 `create` 相同的欄位（`calendar` 除外，不能換行事曆），只改有傳的 | 修改行程；重複行程和其他來源的行程拒絕，錯誤訊息說在哪裡改 | v0.2 |
+| `calendar.delete` | `internal` | `uid`、選填的 `etag` | 刪除行程；重複行程和其他來源的行程拒絕 | v0.2 |
 | `calendar.settings` | `internal` | `timezone`、`calendar`（`string`）、`days`（`number`） | 改 §4 的設定；沒有參數時回傳設定表單 | v0.2 |
 
 全部是 `internal`：Radicale 不會寄出任何東西。主程式在 `internal` 工具成功後會自動重新抓卡片。
@@ -170,6 +201,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 ## 11. 錯誤與斷線
 
 - 連不到 Radicale（逾時 6 秒，主程式的上限是 8 秒）：卡片回非 2xx 和 `{error}`，主程式會顯示上次的快照加「無法連線」。
+- 連不到其他來源（v0.5）：不影響請求，見 §2「其他來源」的「讀不到時」。
 - Radicale 回 `401`：卡片顯示 `callout`（`error`）「Radicale 帳號或密碼錯誤，到 Jarvis 市集頁的「已安裝」更新「帳號」和「密碼」」。
 - nas 關機時整個 Jarvis 都不在，plugin 不用處理；也不要假設有背景工作會持續跑。
 
@@ -182,7 +214,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 | 回滾 | 換回 v0.1 的映像檔 | 舊版照常運作（v0.2 新增的 `settings.json` 舊版要能忽略） |
 | v0.3 | 配合主程式 0.4 的介面安裝：manifest 加 `setup`、kit 的 `setup(secrets)` 測連線（§3） | nas 上從零只用介面裝好、改版、回滾，`data/` 都在；只用介面移除後不留任何東西，可以馬上重裝（Jarvis repo 的移除需求 §8） |
 | v0.4 | 配合規格 0.5：manifest 宣告 `services.caldav`，帳號底下沒有行事曆時 `setup` 自動建一本（§3）；0.4.1 把給使用者看的文字改成白話、改帳號密碼的地方改指市集頁；0.4.2 編輯和刪除比對畫面上的版本（§2 寫入）、月份快取（§2 讀取）、時區下拉選單（§4） | nas 上從零用「服務」那一步部署 Radicale 並裝好；從 v0.3 更新時出現「服務」那一步；回滾到 v0.3 後帳號密碼和綁定都不變（`spec/nas-acceptance.md`） |
-| v0.5（規劃中） | 多來源：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 用每本行事曆的 iCal 私人網址；第三方用 ICS 訂閱網址。外部來源放快取、背景更新，在畫面上標來源、唯讀。nas 讀不到 iPhone 的帳號清單，每個來源要使用者設定一次。細節寫成 ADR 後和 Jarvis 一起定（數量不固定的網址怎麼放進帳號密碼） | 新增帳號密碼時主程式要求重新確認權限；外部來源連不到時不影響 Radicale 的行程 |
+| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8） | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略 |
 
 ## 13. 開發
 
@@ -193,10 +225,12 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 - 在 Jarvis repo 跑主程式並載入本 plugin：`JARVIS_PLUGINS=../Plugins npm run dev`（指向 plugin 資料夾的上一層，會取代預設的 plugin 資料夾）。
 - 檢查：在 Jarvis repo `npm run plugin:check ../Plugins/calendar`。
 - 測試：`npm test`。CalDAV 用 `node:http` 架一個假伺服器回固定的 XML，不依賴真的 Radicale。至少要涵蓋：全天和跨日行程、重複行程展開後的多筆、§5 每一種狀態、時區換算、`412` 衝突、帳號密碼缺漏。
+  v0.5 另外有假的 iCloud（不展開重複行程、有一本提醒事項清單）和假的訂閱網址伺服器（`ETag`／`304`、`404`），以及 `rrule.test.js`。
 - 手動測：PC 上可以直接連 nas 的 Radicale（PC 在 tailnet 上）；用一個測試用的行事曆，不要動真的行程。
 - 發佈：推到 GitHub，每一版打同名 tag（`v0.4.1`）；tag 打了就不改，有問題就升版號（plugin-spec §9「版本」）。nas 上在 Jarvis 的市集頁 `#/market` 安裝：官方目錄（Jarvis 那邊加進去的 tag，預設裝最新的那個，使用者只會在新版加進目錄後看到「更新到 v…」），或「自行加入」貼網址（檢查更新一律抓 `main` 最新的 commit）。`scripts/plugin.sh` 留著當救援用。安裝精靈只支援公開 repo（clone 時不帶帳號）；本 repo 已經公開（`https://github.com/Lodiance/Jarvis_Plugin_Calendar`），可以用精靈裝。
 
 ## 14. 待決
 
 - 重複行程要不要支援「只改這一次」或「改整個系列」（v0.x 先不支援）。
-- Google iCal 私人網址那一版的時程。
+- 要不要讓使用者隱藏某幾本行事曆（例如 iCloud 的生日）：v0.5 全部顯示。
+- 主程式的 `network` 改成宣告網域清單之後（plugin-spec §9 規劃中），使用者自己填的訂閱網址怎麼辦：Jarvis 還沒定（2026-11-27 `dashboard-2f` 回覆），定了再改。

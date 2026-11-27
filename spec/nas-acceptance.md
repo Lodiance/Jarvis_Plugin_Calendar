@@ -1,6 +1,6 @@
-# calendar — nas 驗收手冊（plugin 規格 0.5，calendar 0.4.2）
+# calendar — nas 驗收手冊（plugin 規格 0.5，calendar 0.5.0）
 
-對應 calendar-spec §12 的 v0.4 驗收項目，以及 Jarvis 的 plugin-spec（§1「帳號密碼」、§2 `services` 和「使用者看得到的文字」、§9）。
+對應 calendar-spec §12 的 v0.4、v0.5 驗收項目，以及 Jarvis 的 plugin-spec（§1「帳號密碼」、§2 `services` 和「使用者看得到的文字」、§9）。
 本手冊沒寫到、或和 plugin-spec 不一致時，以 plugin-spec 為準，並記進最後的「紀錄」。
 
 每一步寫「做什麼 → 應該看到什麼」。沒看到就在「紀錄」記下實際行為，不要當場改程式。
@@ -8,7 +8,8 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 
 ## 0. 開始前
 
-- [ ] tag `v0.4.2` 已經 push，Jarvis 已經把它加進官方目錄（目錄裡 calendar 有 v0.3.0 到 v0.4.2）。A–E 段第一輪是在 0.4.1 上做的，接著做下面的 E2 段。
+- [ ] tag `v0.5.0` 已經 push，Jarvis 已經把它加進官方目錄（目錄裡 calendar 有 v0.3.0 到 v0.5.0）。A–E 段第一輪是在 0.4.1 上做的。使用者決定人工驗收等 0.5 一起做（2026-11-27）：市集只會提示更新到最新版，所以 nas 上還是 0.4.1 時，E2.1 直接更新到 0.5.0（權限差異照 E3.1 看，接著照 E3.2–3 走完精靈），E2.2–7 照做，再從 E3.4 接下去，最後做 F–H。
+- [ ] 準備 E3 段要用的：Apple ID 的 App 專用密碼（account.apple.com →「登入與安全性」→「App 專用密碼」）、一本 Google 行事曆的「iCal 格式的私人網址」（網頁版「設定」→ 那本行事曆）。iCloud 和 Google 上各放一個今天或明天的測試行程，其中一個和 Radicale 的某個行程時間重疊。
 - [ ] nas 是乾淨的：市集頁「已安裝」沒有 plugin、`#/dev/services` 沒有服務；Jarvis 的 `plugins/.staging`、`plugins/.removed` 是空的。
 - [ ] 記下 jarvis 容器的 StartedAt：`docker inspect -f '{{.State.StartedAt}}' <jarvis 容器>` → 應該是 `2026-11-26T15:24:12Z`（Jarvis 2026-11-26 第三次升級後的值）
       （Jarvis 之後又升級的話會變，以升級後的值為準）。之後每一大段做完都再看一次，**安裝和移除都不該讓它變動**。
@@ -16,9 +17,9 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 
 ## A. 從官方目錄安裝，服務選「現在部署」
 
-1. [ ] `#/market` → 官方目錄 → calendar：預設的版本是 **0.4.2**，版本選單看得到 0.3.0。安裝。
-2. [ ] 審核：版本 `0.4.2`、卡片「行事曆」；能做的事分三類：「查詢和顯示資料」4 項、「新增、修改或刪除資料」4 項、「對外做事」0 項；
-       權限用白話列出（連網、三個帳號密碼），並標示「可以把帳號密碼送到外面」；畫面上沒有 `string`、`uid`、`YYYY-MM-DD` 這類字，
+1. [ ] `#/market` → 官方目錄 → calendar：預設的版本是 **0.5.0**，版本選單看得到 0.3.0。安裝。
+2. [ ] 審核：版本 `0.5.0`、卡片「行事曆」；能做的事分三類：「查詢和顯示資料」4 項、「新增、修改或刪除資料」4 項、「對外做事」0 項；
+       權限用白話列出（連網、六個帳號密碼），並標示「可以把帳號密碼送到外面」；畫面上沒有 `string`、`uid`、`YYYY-MM-DD` 這類字，
        工具的完整說明只在「技術細節」裡。`setup.notes` 有顯示，是白話、沒有 `jarvis-services`。來源、評分卡、風險標示有顯示。
 3. [ ] 建置完成後出現「服務」那一步，`caldav` 有三個選項（用已部署的／現在部署／自己填）。選**現在部署**，帳號名稱填一個（例如 `jordan`）。
 4. [ ] 密碼只顯示一次 → **抄下來**（E 段的 iPhone 要用）。
@@ -86,6 +87,24 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 7. [ ] 「設定」的時區是下拉選單：第一個是「跟行事曆一樣（…）」，接著是「台北（UTC+8）」等常用時區；目前選的是 `Asia/Taipei`（台北）。
        改成別的再改回台北 → 卡片的時間跟著變、再變回來。
 
+## E3. 更新到 0.5.0：iPhone 上的其他行事曆（calendar-spec §2「其他來源」）
+
+1. [ ] 「已安裝」出現「更新到 v0.5.0」→ 審核畫面的「權限」標出多要三個帳號密碼（Apple ID、App 專用密碼、其他行事曆的訂閱網址）；「功能」沒有新增或拿掉。更新。
+2. [ ] 建置後**沒有**「服務」那一步（Radicale 三欄還綁著）；停在填帳號密碼那一步，三個新欄位是「未設定」，Radicale 三欄還是「已由 Radicale 填入」。
+3. [ ] 先什麼都不填，直接下一步 → 測試連線通過 → 卡片和 0.4.2 一樣，只有 Radicale 的行程。`#/dev/services` 仍顯示 calendar 在用 Radicale。
+4. [ ] 「已安裝」→ calendar → 帳號密碼：填 Apple ID，App 專用密碼故意填登入 Apple ID 的密碼 → 測試連線失敗，焦點在「App 專用密碼」，訊息說要用 App 專用密碼。
+5. [ ] 改成真的 App 專用密碼 → 通過 → 卡片和月曆出現 iCloud 的測試行程；和 Radicale 重疊的兩個都標「時間衝突」。iCloud 裡的重複行程每一次都出現在對的日子和時間。
+6. [ ] 點 iCloud 的行程 →「行事曆」寫「〈名稱〉（iCloud）」，有「這個行程來自 iCloud，請在 iPhone 修改」，沒有「編輯」「刪除」。iCloud 的「提醒事項」不會出現。
+7. [ ] 訂閱網址填 Google 的私人網址 → 通過 → Google 的測試行程出現，「行事曆」寫「〈名稱〉（訂閱）」。再貼第二個網址（例如台灣假日的 `webcal://` 訂閱），**用空白隔開** → 兩個都出現。
+8. [ ] 訂閱網址故意改壞一個字 → 測試連線失敗，說「第 N 個訂閱網址讀不到」，訊息裡沒有網址。改回來。
+9. [ ] 在 Jarvis 按「＋ 新增」：「行事曆」選單只有 Radicale 的；新增的行程出現在 iPhone 的 Radicale 帳號底下，不在 iCloud。
+10. [ ] iPhone 改 iCloud 的測試行程 → Jarvis 月曆換一下日子就看到（iCloud 和 Radicale 一樣每次問版本）。Google 的改了之後最多 15 分鐘才出現（Google 自己的 feed 也可能慢幾小時，記下實際多久）。
+11. [ ] `#/dev/plugins`「重新啟動」calendar → 卡片馬上看得到 Google 的行程（`DATA_DIR/feeds/` 的副本），nas 上看 `plugins/calendar` 的 `DATA_DIR/feeds/`：檔名是一串十六進位，打開 `.json` 看不到網址。
+12. [ ] iCloud 連不到時（App 專用密碼在 account.apple.com 撤銷掉）→ 卡片照常顯示 Radicale 的行程，最底下出現黃色的「iCloud 的 Apple ID 或 App 專用密碼不對…」。產生新的一組填回去。
+13. [ ] 問 AI「我這週有什麼行程」→ 回答包含 iCloud 和 Google 的行程；叫 AI 改 iCloud 的行程 → AI 說要在 iPhone 改，沒有改到。
+14. [ ] `#/dev/plugins`「回到上一版」→ 回到 0.4.2：卡片只剩 Radicale 的行程，正常；再更新回 0.5.0（記下要不要再確認一次權限），三個新的帳號密碼還在。
+15. [ ] StartedAt 沒變。
+
 ## F. 移除、還原、徹底刪除
 
 1. [ ] 市集頁「已安裝」→ calendar →「移除」→ 卡片消失；nas 上 `docker ps -a`、`docker images`、`docker network ls` 都沒有 calendar 的東西；
@@ -101,23 +120,23 @@ nas 上安裝、填帳號密碼、移除、還原都在市集頁 `#/market`；�
 1. [ ] `#/market` → 官方目錄 → calendar → 版本選單選 **0.3.0**（規格 0.4，沒有 `services`）安裝 → 精靈**沒有**服務那一步。
 2. [ ] 自己填：網址 `http://radicale:5232/<帳號>/`、帳號、目前的密碼 → 測試連線通過（帳號底下已經有「行事曆」，不會再建）。
 3. [ ] 設定改天數 7 → 卡片顯示 7 天，看得到 iPhone 的行程。`#/dev/services` 沒有顯示 calendar 在用 Radicale（自己填的不綁）。
-4. [ ] 市集頁「已安裝」出現「更新到 v0.4.2」→ 按下去：權限差異應該沒有多要的權限。
-5. [ ] 建置後出現「服務」那一步 → 選**用已經部署的** → 填帳號密碼那一步三欄都顯示「已由 Radicale 填入」（蓋掉第 2 步自己填的值）→ 測試連線通過。
+4. [ ] 市集頁「已安裝」出現「更新到 v0.5.0」→ 按下去：權限差異只多要三個選填的帳號密碼（E3.1）。
+5. [ ] 建置後出現「服務」那一步 → 選**用已經部署的** → 填帳號密碼那一步 Radicale 三欄都顯示「已由 Radicale 填入」（蓋掉第 2 步自己填的值），三個新欄位不填 → 測試連線通過。
 6. [ ] 更新後 `DATA_DIR` 都在：還是 7 天；卡片正常；`#/dev/services` 顯示 calendar 在用 Radicale。
 7. [ ] `#/dev/plugins` →「回到上一版」→ 回到 0.3.0，卡片正常，還是 7 天。帳號密碼和綁定不動：`#/dev/services` 仍顯示 calendar 在用、Radicale 不能移除。
-8. [ ] 回滾後市集頁「已安裝」是否再出現「更新到 v0.4.2」→ 記下實際行為（plugin-spec 沒寫，記進紀錄）。
+8. [ ] 回滾後市集頁「已安裝」是否再出現「更新到 v0.5.0」→ 記下實際行為（plugin-spec 沒寫，記進紀錄）。
 9. [ ] StartedAt 沒變。
 
 ## H. 自行加入、取消安裝
 
-1. [ ] 徹底刪除 calendar → `#/market`「自行加入」貼 `https://github.com/Lodiance/Jarvis_Plugin_Calendar`、tag 填 `v0.4.2` →
+1. [ ] 徹底刪除 calendar → `#/market`「自行加入」貼 `https://github.com/Lodiance/Jarvis_Plugin_Calendar`、tag 填 `v0.5.0` →
        走到填帳號密碼那一步時按「取消安裝」→ `plugins/.staging` 是空的，`docker ps -a`、`docker images` 沒有 calendar，「已安裝」沒有它。
 2. [ ] StartedAt 沒變。
 
 ## 收尾
 
-- [ ] 決定要不要留著正式使用。要留的話，用 A 段的流程從官方目錄裝 0.4.2，服務選「用已經部署的」。
-- [ ] 把「紀錄」整理好交給 Claude：它會轉給 Jarvis 的 `dashboard-b3` session（文件沒寫到的行為，Jarvis 會先補文件再回覆），calendar 自己的問題記進 HANDOFF。
+- [ ] 決定要不要留著正式使用。要留的話，用 A 段的流程從官方目錄裝 0.5.0，服務選「用已經部署的」。
+- [ ] 把「紀錄」整理好交給 Claude：它會轉給當時開著的 Jarvis session（2026-11-27 是 `dashboard-2f`）（文件沒寫到的行為，Jarvis 會先補文件再回覆），calendar 自己的問題記進 HANDOFF。
 
 ## 紀錄
 
