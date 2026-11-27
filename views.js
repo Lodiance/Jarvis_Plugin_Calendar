@@ -1,6 +1,7 @@
 // Component trees for the card (§6), month dialog (§7) and event details (§8). Pure functions: events in, view out.
-// Written for host spec 0.2. 0.3-only props (`bars`, `allday`, `strike`, calendar `items`/`selected`) ride along;
-// a 0.2 host drops unknown props and still draws the rest.
+// Written for host spec 0.2; newer props ride along and an older host drops them and still draws the rest:
+// 0.3 `bars`, `allday`, `strike`, calendar `items`/`selected`; 0.6 calendar `list`, item `time`, day `actions`
+// (without them the month has no day list, so the manifest asks for 0.6).
 // ponytail: no `adaptive` wrapper, `dialog: "wide"` or `grid` ratios yet; their shape isn't in plugin-spec.md.
 // Add them when 0.3 lands there.
 import { classify, localTime, nextDay } from './caldav.js';
@@ -84,6 +85,8 @@ const monthDays = ym => { const out = []; for (let d = ym + '-01'; d.startsWith(
 // Strongest tone on a day, for the 0.2 calendar cell (which has one tone per day).
 const RANK = ['error', 'warn', 'accent'];
 
+const MONTH_BYTES = 56 * 1024; // the calendar's days; the rest of the month view is a few KB
+
 // §7 `calendar.month`. `events` should cover the whole month. Without `date`, today if it's in `month`, else the 1st.
 export function monthView(events, { now = new Date(), tz, month, date, notes }) {
   const today = localTime(now, tz).slice(0, 10);
@@ -91,7 +94,10 @@ export function monthView(events, { now = new Date(), tz, month, date, notes }) 
   date ??= today.startsWith(month) ? today : month + '-01';
   const groups = byDay(events, monthDays(month), tz, now);
   const go = input => ({ tool: 'calendar.month', input });
-  const days = [...groups].map(([d, list]) => {
+  // Spec 0.6 `list: true`: the host draws the selected day's list (with its date heading) and switches days itself, so
+  // every day of the month is here with its `time`s and buttons. Buttons carry their own day: the host never fills in
+  // the selected one. `action` stays for an older host, which switches days by calling us (and draws no list).
+  const daysUpTo = cap => [...groups].map(([d, list]) => {
     const live = list.filter(e => e.state !== 'cancelled');
     const tone = RANK.find(t => live.some(e => e.tone === t));
     return {
@@ -99,32 +105,29 @@ export function monthView(events, { now = new Date(), tz, month, date, notes }) 
       ...(list.length && { text: `${list.length} 個` }),
       ...(tone && { tone }),
       action: go({ month, date: d }),
-      items: list.slice(0, 20).map(ev => ({
-        text: ev.title, ...(ev.tone && { tone: ev.tone }), ...(ev.allday && { allday: true }), ...(ev.strike && { strike: true }),
+      items: list.slice(0, cap).map(ev => ({
+        time: timeOn(ev, d, tz), text: ev.title,
+        ...(ev.tone && { tone: ev.tone }), ...(ev.allday && { allday: true }), ...(ev.strike && { strike: true }),
         action: { tool: 'calendar.event', input: eventInput(ev, tz) },
       })),
+      actions: [
+        { label: '＋ 新增', style: 'primary', action: { tool: 'calendar.form', input: { date: d } } },
+        { label: '更新', action: { tool: 'calendar.sync', input: { month, date: d } } },
+      ],
     };
   });
-  const list = groups.get(date) ?? [];
+  // The host's limit is 64 KB for the whole tree. Only a month with hundreds of events gets near it: show fewer per day.
+  let days;
+  for (const cap of [20, 12, 8, 5, 3]) { days = daysUpTo(cap); if (JSON.stringify(days).length < MONTH_BYTES) break; }
   return { type: 'stack', children: [
     { type: 'row', align: 'between', children: [
       { type: 'button', label: '‹', action: go({ month: shiftMonth(month, -1) }) },
       { type: 'text', text: `${month.slice(0, 4)} 年 ${+month.slice(5, 7)} 月`, title: true },
       { type: 'button', label: '›', action: go({ month: shiftMonth(month, 1) }) },
       { type: 'button', label: '今天', action: go({ month: today.slice(0, 7), date: today }) },
-      { type: 'button', label: '更新', action: { tool: 'calendar.sync', input: { month, date } } },
-      { type: 'button', label: '＋ 新增', style: 'primary', action: { tool: 'calendar.form', input: { date } } },
       { type: 'button', label: '設定', action: { tool: 'calendar.settings', input: {} } },
     ] },
-    { type: 'grid', columns: 2, children: [
-      { type: 'calendar', month, selected: date, days },
-      { type: 'stack', children: [
-        { type: 'text', text: `${+date.slice(5, 7)} 月 ${+date.slice(8, 10)} 日（${wd(date)}）`, title: true },
-        list.length
-          ? { type: 'agenda', bars: true, items: list.map(ev => agendaItem(ev, date, tz)) }
-          : { type: 'text', text: '沒有行程', tone: 'muted' },
-      ] },
-    ] },
+    { type: 'calendar', month, selected: date, list: true, days },
     { type: 'row', children: [
       { type: 'badge', text: '進行中', tone: 'accent' }, { type: 'badge', text: '未確認', tone: 'warn' },
       { type: 'badge', text: '時間衝突', tone: 'error' }, { type: 'badge', text: '已取消', tone: 'muted' },

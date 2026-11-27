@@ -1,7 +1,7 @@
 # calendar — 主規格
 
 版本：v0.1（2026-11-16 設計定案，來源是 Jarvis 主程式 ADR 0012 和當天的討論）
-狀態：v0.5 已實作（0.5.2，2026-11-27），依循主程式的 plugin 規格 0.5；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
+狀態：v0.5 已實作（0.5.3，2026-11-27），依循主程式的 plugin 規格 0.6（0.5.3 起；之前是 0.5）；只對假的 Radicale、iCloud 和訂閱網址測過，nas 驗收等 0.5 一起做。
 
 協定以 Jarvis repo 的 `spec/plugin-spec.md` 為準。名稱或行為和 `plugin-spec.md` 不同時，以 `plugin-spec.md` 為準，並回頭修正本文件。
 
@@ -149,12 +149,16 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 使用者已經確認過 mockup：左邊月曆格、右邊當天清單。
 
 - 回應帶 `dialog: "wide"`。
-- **頂列**（`row`，`align: between`）：「‹」→ 上個月、「2026 年 11 月」、「›」→ 下個月、「今天」→ 今天、「更新」→ `calendar.sync { month, date }`（0.5.2：不用快取重新讀所有來源，回到同一天，頁首 `notice`「已重新讀取所有行事曆」，有來源沒讀到時改說「有些行事曆這次沒讀到，看月曆下方的說明」）；右邊「＋ 新增」→ `calendar.form`（`date` 是選中的日子）、「設定」→ `calendar.settings`（沒有參數，回傳設定表單）。
-- **主體**（`grid`，`columns: [3, 1]`；窄的時候用 `adaptive` 改成上下排）：
-  - 左：`calendar`，`month`、`selected`。`days[].items[]` 是當天全部行程（最多 20），每項帶 `text`、`tone`、`allday`、`strike`，`action` → `calendar.event`。`days[].action` → `calendar.month { month, date }`（換選中的日子）。格子裡顯示幾項、「+N」、窄的時候改畫色點，都由主程式決定。
-  - 右：標題「11 月 16 日（一）」，下面是那天的 `agenda`（`bars: true`），`action` → `calendar.event`；沒有行程時「沒有行程」。
+- **頂列**（`row`，`align: between`）：「‹」→ 上個月、「2026 年 11 月」、「›」→ 下個月、「今天」→ 今天、「設定」→ `calendar.settings`（沒有參數，回傳設定表單）。
+- **主體**（0.5.3，規格 0.6）：一個 `calendar`，`month`、`selected`、`list: true`。主程式在月曆旁邊（窄的時候在下方）畫選中那天的清單和日期標題「11 月 16 日（一）」，
+  點日子只在瀏覽器裡換，不呼叫工具。`days[]` 列出這個月的每一天：
+  - `items[]`：當天全部行程（最多 20），每項帶 `time`（「10:00–11:00」「全天」，跨午夜的寫法同卡片）、`text`、`tone`、`allday`、`strike`，`action` → `calendar.event`。
+  - `actions[]`：「＋ 新增」（`primary`）→ `calendar.form { date }`、「更新」→ `calendar.sync { month, date }`，都帶那一天：主程式不會把選中的日子填進按鈕。
+    「更新」不用快取重新讀所有來源（0.5.2），回到同一天，頁首 `notice`「已重新讀取所有行事曆」，有來源沒讀到時改說「有些行事曆這次沒讀到，看月曆下方的說明」，並帶 `refresh: true` 讓卡片也重抓。
+  - `text`「N 個」、`tone`（格子的框色），`action` → `calendar.month { month, date }`：給規格 0.6 以前的主程式，它們點日子會呼叫工具，也不畫清單。
+  - 整棵樹的上限是 64 KB：`days` 超過 56 KB 時，每天的 `items` 依序減成 12、8、5、3 個（一個月要好幾百個行程才會碰到），`text` 照樣寫全部的數量。
 - **圖例**（底部 `row`）：`badge` 進行中（`accent`）、未確認（`warn`）、時間衝突（`error`）、已取消（`muted`），再加一句「底色＝全天」。
-- 換月份、換日子都是重新呼叫 `calendar.month`，主程式會換掉同一個對話框的內容。
+- 換月份是重新呼叫 `calendar.month`，主程式會換掉同一個對話框的內容。
 
 ## 8. 行程細節：`calendar.event`
 
@@ -189,7 +193,7 @@ Jarvis 主程式 ──HTTP──> calendar plugin ──CalDAV──┘
 |---|---|---|---|---|
 | `calendar.list` | `read` | `from`、`to`（`string`） | 給 AI：區間內所有來源的行程，`result` 是 `[{uid, start, end, allday, title, status, location, calendar, recurring, source, readonly}]`（`source`：`radicale`／`icloud`／`ics`，v0.5）；區間最多 62 天；有來源讀不到時放在 `notice` | v0.1 |
 | `calendar.month` | `read` | `month`、`date`（`string`，都可省略） | 月曆對話框（§7） | v0.1 |
-| `calendar.sync` | `read` | `month`、`date`（`string`，都可省略） | 不用快取重新讀所有來源，回傳月曆對話框（§7「更新」）；`result.synced` 為 `false` 表示有來源沒讀到 | v0.5.2 |
+| `calendar.sync` | `read` | `month`、`date`（`string`，都可省略） | 不用快取重新讀所有來源，回傳月曆對話框（§7「更新」）；`result.synced` 為 `false` 表示有來源沒讀到；帶 `refresh: true`（規格 0.6，0.5.3） | v0.5.2 |
 | `calendar.event` | `read` | `uid`、`start`（`string`；重複行程用 `start` 指定哪一次） | 行程細節（§8） | v0.1 |
 | `calendar.form` | `read` | `date`、`uid`（`string`，都可省略） | 新增或編輯表單（§9） | v0.2 |
 | `calendar.create` | `internal` | `title`、`start`、`end`、`location`、`notes`、`calendar`（`string`）、`allday`（`boolean`） | 新增行程 | v0.2 |
@@ -217,7 +221,7 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 | 回滾 | 換回 v0.1 的映像檔 | 舊版照常運作（v0.2 新增的 `settings.json` 舊版要能忽略） |
 | v0.3 | 配合主程式 0.4 的介面安裝：manifest 加 `setup`、kit 的 `setup(secrets)` 測連線（§3） | nas 上從零只用介面裝好、改版、回滾，`data/` 都在；只用介面移除後不留任何東西，可以馬上重裝（Jarvis repo 的移除需求 §8） |
 | v0.4 | 配合規格 0.5：manifest 宣告 `services.caldav`，帳號底下沒有行事曆時 `setup` 自動建一本（§3）；0.4.1 把給使用者看的文字改成白話、改帳號密碼的地方改指市集頁；0.4.2 編輯和刪除比對畫面上的版本（§2 寫入）、月份快取（§2 讀取）、時區下拉選單（§4） | nas 上從零用「服務」那一步部署 Radicale 並裝好；從 v0.3 更新時出現「服務」那一步；回滾到 v0.3 後帳號密碼和綁定都不變（`spec/nas-acceptance.md`） |
-| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8）。0.5.1：`ics_urls` 改成清單類型，一格一個網址。0.5.2：換日子不等 iCloud、時區格式器重用（§2 讀取第 4 步）；月曆加「更新」按鈕（`calendar.sync`） | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略；換日子在半秒內、「更新」讀到 iPhone 剛改的行程（`spec/nas-acceptance.md` E3.16–17） |
+| v0.5 | 多來源（`decisions/0003`）：讀取涵蓋 iPhone 上的所有行事曆，寫入只寫 Radicale（使用者 2026-11-26 決定）。iCloud 用 Apple ID 加 App 專用密碼走 CalDAV 唯讀；Google 和第三方用 `ics_urls` 裡的訂閱網址。重複規則在 plugin 裡展開；訂閱網址存在 `DATA_DIR` 當快取；畫面上標來源、唯讀（§2「其他來源」、§8）。0.5.1：`ics_urls` 改成清單類型，一格一個網址。0.5.2：換日子不等 iCloud、時區格式器重用（§2 讀取第 4 步）；月曆加「更新」按鈕（`calendar.sync`）。0.5.3：規格 0.6，換日子由主程式在瀏覽器裡做（§7），「＋ 新增」「更新」放在每天的清單下面，「更新」也讓卡片重抓 | 從 v0.4.2 更新時要求確認多出來的三個帳號密碼，精靈在填帳號密碼那一步可以跳過，`caldav_*` 的綁定不變；填了 iCloud 和 Google 私人網址後，卡片和月曆看得到 iPhone 上的行程，標示來源、不能編輯；拔掉 nas 的網路或填錯網址時 Radicale 的行程照常顯示；重開機後訂閱的行程馬上出現；回滾到 v0.4.2 後新的三個帳號密碼被忽略；換日子不呼叫工具、馬上換好，「更新」讀到 iPhone 剛改的行程、卡片也跟著換（`spec/nas-acceptance.md` E3.16–17） |
 
 ## 13. 開發
 
@@ -237,8 +241,3 @@ AI：plugin 只負責工具和給模型看的 `description`、`examples`，寫�
 - 重複行程要不要支援「只改這一次」或「改整個系列」（v0.x 先不支援）。
 - 要不要讓使用者隱藏某幾本行事曆（例如 iCloud 的生日）：v0.5 全部顯示。
 - 主程式的 `network` 改成宣告網域清單之後（plugin-spec §9 規劃中），使用者自己填的訂閱網址怎麼辦：Jarvis 還沒定（2026-11-27 `dashboard-2f` 回覆），定了再改。
-- Jarvis 決定要做，等它寫進 plugin-spec 再改 calendar（2026-11-27 `dashboard-2f`；使用者驗收時提的）：
-  - 換日子在瀏覽器裡做：`calendar` 元件多一個開關，月曆旁邊畫選中那天的清單，資料用 `days[].items`，每項多一個 `time`；每天可以帶幾個按鈕（例如「新增」）。
-    `days[].action` 要保留給舊的主程式。Jarvis 在 PC 上量過：點日期到畫好的中位數是 61 ms，大部分花在重畫整個對話框，nas 上估計 150–300 ms。
-  - `read` 工具的回應可以帶 `refresh: true`，讓主程式重新抓卡片：`calendar.sync` 要加上。
-  - 捲軸和更新精靈的左右對照由主程式做，plugin 不用改。

@@ -238,7 +238,7 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     const next = tz => zonedToUtc(addMonths(ym(tz), 1) + '-01', tz);
     const { readers, tz, events, notes } = await load(c, first, next, secrets, force);
     const view = monthView(events, { now, tz, month: m, date: d, notes });
-    const shown = view.children[1].children[0];
+    const shown = view.children[1];
     // Warm the months「‹」「›」lead to; not awaited, failures just mean a fetch later.
     for (const k of readers.filter(k => k.version)) for (const n of [-1, 1]) monthEvents(k, addMonths(ym(tz), n), tz).catch(() => {});
     return { result: { month: shown.month, date: shown.selected, events: events.length }, view, notes };
@@ -278,7 +278,8 @@ export function app(clock = () => new Date(), dataDir = process.env.DATA_DIR, { 
     // under the month as usual, and its fetch goes on for the next request.
     async 'calendar.sync'(input, secrets) {
       const { result, view, notes } = await month(input, secrets, true);
-      return { result: { ...result, synced: !notes.length }, view, notice: notes.length ? '有些行事曆這次沒讀到，看月曆下方的說明' : '已重新讀取所有行事曆' };
+      return { result: { ...result, synced: !notes.length }, view, notice: notes.length ? '有些行事曆這次沒讀到，看月曆下方的說明' : '已重新讀取所有行事曆',
+        refresh: true }; // the card too (host 0.5+, ignored before)
     },
 
     async 'calendar.event'({ uid, start } = {}, secrets) {

@@ -1,7 +1,7 @@
 {
   "id": "calendar",
-  "version": "0.5.2",
-  "spec": "0.5",
+  "version": "0.5.3",
+  "spec": "0.6",
   "permissions": {
     "network": true,
     "secrets": ["caldav_url", "caldav_user", "caldav_password", "icloud_user", "icloud_password", "ics_urls"],

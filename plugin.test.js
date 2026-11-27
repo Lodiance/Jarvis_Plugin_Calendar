@@ -220,7 +220,7 @@ test('calendar.month and calendar.event return views', async () => {
   const { tools } = plugin();
   const m = await tools['calendar.month']({ month: '2026-12' });
   assert.deepEqual(m.result, { month: '2026-12', date: '2026-12-01', events: 1 });
-  assert.equal(m.view.children[1].children[0].days.find(d => d.date === '2026-12-25').items[0].text, '聖誕節');
+  assert.equal(m.view.children[1].days.find(d => d.date === '2026-12-25').items[0].text, '聖誕節');
 
   const e = await tools['calendar.event']({ uid: 'standup', start: '2026-11-16T10:00' });
   assert.equal(e.result.title, '站會');
@@ -236,7 +236,7 @@ test('calendar.month and calendar.event return views', async () => {
 test('create: timed event with default 1h end, written as UTC, then that day\'s month view', async () => {
   const r = await plugin().tools['calendar.create']({ title: '看牙醫', start: '2026-11-20T15:00', location: '中山路', notes: 'a, b\nc' });
   assert.equal(r.notice, '已新增「看牙醫」');
-  assert.equal(r.view.children[1].children[0].selected, '2026-11-20');
+  assert.equal(r.view.children[1].selected, '2026-11-20');
   const stored = store.get(`/u/cal/${r.result.uid}.ics`).ics;
   assert.match(stored, /DTSTART:20261120T070000Z\r\nDTEND:20261120T080000Z/);
   assert.match(stored, /DESCRIPTION:a\\, b\\nc/);
@@ -343,7 +343,7 @@ test('month cache: same ctag → no REPORT; a change elsewhere shows on the next
 test('delete: removes the event and returns that day', async () => {
   const r = await plugin().tools['calendar.delete']({ uid: 'xmas' });
   assert.equal(r.notice, '已刪除「聖誕節」');
-  assert.equal(r.view.children[1].children[0].selected, '2026-12-25');
+  assert.equal(r.view.children[1].selected, '2026-12-25');
   assert.equal(byUid('xmas'), undefined);
   await assert.rejects(plugin().tools['calendar.delete']({ uid: 'xmas' }), /找不到/);
 });
@@ -450,7 +450,7 @@ test('sources: iCloud (expanded here) and a feed join Radicale, marked read-only
   assert.equal(list.find(e => e.uid === 'ic-weekly').recurring, true);
   // COUNT=4 on Mondays and Wednesdays: 16, 18, 23, 25 November, all in the month view
   const m = await tools['calendar.month']({ month: '2026-11' });
-  const cell = d => m.view.children[1].children[0].days.find(x => x.date === d).items.map(i => i.text);
+  const cell = d => m.view.children[1].days.find(x => x.date === d).items.map(i => i.text);
   assert.deepEqual([cell('2026-11-17'), cell('2026-11-25'), cell('2026-11-30')], [['補假'], ['iCloud 會議'], []]);
 });
 
@@ -515,7 +515,7 @@ test('sync: a day click fetches nothing again; 更新 reads every source now and
   const r = await s.tools['calendar.sync']({ month: '2026-11', date: '2026-11-17' });
   assert.equal(feedHits.length, 1); // fetched though only seconds old
   assert.ok(log.includes('REPORT')); // Radicale's month read again though its ctag didn't move
-  assert.deepEqual([r.result.synced, r.notice, r.view.children[1].children[0].selected], [true, '已重新讀取所有行事曆', '2026-11-17']);
+  assert.deepEqual([r.result.synced, r.notice, r.view.children[1].selected], [true, '已重新讀取所有行事曆', '2026-11-17']);
 
   icloudMode = 'down';
   const r2 = await s.tools['calendar.sync']({ month: '2026-11' });
