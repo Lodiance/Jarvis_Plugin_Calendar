@@ -1,7 +1,8 @@
 # calendar
 
-A Jarvis plugin (plugin spec 0.4). The contract is `spec/plugin-spec.md` in the Jarvis repo.
+A Jarvis plugin (plugin spec 0.9).
 
 - `plugin-kit.js` is a copy of the Jarvis plugin kit; do not edit it.
 - `npm test` here runs this plugin on its own.
-- In the Jarvis repo: `npm run dev` shows the card, `npm run plugin:check <this folder>` checks it.
+- With the Jarvis plugin SDK in `.jarvis-sdk/` (not committed): `node .jarvis-sdk/bin/jarvis-plugin.js dev` shows the
+  card, `... check` checks it. The contract is `.jarvis-sdk/docs/plugin-spec.md`.

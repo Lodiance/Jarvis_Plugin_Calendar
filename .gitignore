@@ -3,6 +3,10 @@ data/
 .plugin-key
 node_modules/
 
+# Jarvis plugin SDK (a local copy, not public yet) and its preview data
+.jarvis-sdk/
+.data/
+
 # --- llm-wiki-scaffold ---
 spec/.session-log
 .claude/settings.local.json

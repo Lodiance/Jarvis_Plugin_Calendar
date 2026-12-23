@@ -6,6 +6,7 @@
 // Add them when 0.3 lands there.
 import { classify, localTime, nextDay } from './caldav.js';
 
+export const NO_TITLE = '（無標題）';
 const WD = '日一二三四五六';
 const wd = ymd => WD[new Date(ymd + 'T00:00Z').getUTCDay()];
 const md = ymd => `${+ymd.slice(5, 7)}/${+ymd.slice(8, 10)}`;
@@ -49,7 +50,7 @@ function timeOn(ev, day, tz) {
 
 const agendaItem = (ev, day, tz) => ({
   time: timeOn(ev, day, tz),
-  text: ev.title + (ev.state === 'ongoing' ? ' · 進行中' : ''),
+  text: (ev.title || NO_TITLE) + (ev.state === 'ongoing' ? ' · 進行中' : ''),
   ...(ev.tone && { tone: ev.tone }),
   ...(ev.allday && { allday: true }),
   ...(ev.strike && { strike: true }),
@@ -106,7 +107,7 @@ export function monthView(events, { now = new Date(), tz, month, date, notes }) 
       ...(tone && { tone }),
       action: go({ month, date: d }),
       items: list.slice(0, cap).map(ev => ({
-        time: timeOn(ev, d, tz), text: ev.title,
+        time: timeOn(ev, d, tz), text: ev.title || NO_TITLE,
         ...(ev.tone && { tone: ev.tone }), ...(ev.allday && { allday: true }), ...(ev.strike && { strike: true }),
         action: { tool: 'calendar.event', input: eventInput(ev, tz) },
       })),
@@ -154,7 +155,7 @@ export function eventView(ev, { now = new Date(), tz, all = [ev] }) {
   const from = SOURCE_LABEL[c.source];
   const locked = c.readonly || c.recurring;
   return { type: 'stack', children: [
-    { type: 'text', text: c.title || '（無標題）', title: true, ...(c.tone && { tone: c.tone }) },
+    { type: 'text', text: c.title || NO_TITLE, title: true, ...(c.tone && { tone: c.tone }) },
     ...(c.readonly ? [{ type: 'callout', tone: 'muted', text: readonlyText(c.source) }]
       : c.recurring ? [{ type: 'callout', tone: 'muted', text: '這是重複行程，請在 iPhone 修改' }] : []),
     { type: 'fields', items: [
@@ -167,7 +168,7 @@ export function eventView(ev, { now = new Date(), tz, all = [ev] }) {
     { type: 'row', align: 'end', children: [
       ...(locked ? [] : [
         { type: 'button', label: '編輯', action: { tool: 'calendar.form', input: { uid: c.uid } } },
-        { type: 'button', label: '刪除', style: 'danger', confirm: `刪除「${c.title || '（無標題）'}」？`, action: { tool: 'calendar.delete', input: { uid: c.uid, ...(c.etag && { etag: c.etag }) } } },
+        { type: 'button', label: '刪除', style: 'danger', confirm: `刪除「${c.title || NO_TITLE}」？`, action: { tool: 'calendar.delete', input: { uid: c.uid, ...(c.etag && { etag: c.etag }) } } },
       ]),
       { type: 'button', label: '回到月曆', action: { tool: 'calendar.month', input: { date: localTime(c.start, tz).slice(0, 10) } } },
     ] },

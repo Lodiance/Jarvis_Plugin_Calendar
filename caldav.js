@@ -1,29 +1,83 @@
 // CalDAV client and the slice of iCalendar this plugin reads (spec §2 讀取/時區, §5 狀態). No dependencies.
-// creds = { url, user, password, label? }: Radicale's three secrets, or another CalDAV server (iCloud) with `label`
-// naming it in error messages. Error messages never include the credentials or the URL.
+// creds = { url, user, password, label?, domain? }: Radicale's three secrets, or another CalDAV server (iCloud) with
+// `label` naming it in error messages and `domain` where it may send us (mayVisit). Error messages never include the
+// credentials or the URL.
 import { randomUUID } from 'node:crypto';
 import { recur } from './rrule.js';
 
 export class CalDavError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, { unsent = false } = {}) { super(message); this.status = status; this.unsent = unsent; }
 }
+// After a write failed this way nobody knows whether it was saved: no answer, or a proxy's in place of the server's.
+export const isUnsure = e => e instanceof CalDavError && !e.unsent && [0, 502, 504].includes(e.status);
+
+// The password goes to the origin the person typed in and nowhere else, whatever addresses the server answers with
+// (hrefs, redirects). iCloud spreads accounts over hosts of its own (`domain`): those too, over https on 443.
+export function mayVisit(href, { url, domain }) {
+  const to = new URL(href);
+  return to.origin === new URL(url).origin
+    || !!domain && to.protocol === 'https:' && to.port === '' && (to.hostname === domain || to.hostname.endsWith('.' + domain));
+}
+function vet(href, creds) {
+  if (!mayVisit(href, creds)) throw new CalDavError(0, `${creds.label ?? 'Radicale'} 給的網址在別的主機上，為了保護密碼沒有連過去`, { unsent: true });
+  return href;
+}
+
+// A body as text, given up on once it is over `max` bytes (content-length may be missing or wrong) or once all the
+// bodies being read are over MAX_READING together: the container has 256 MB. `turn` (feeds.js): waited for before
+// reading on past the first BIG bytes.
+export class TooBig extends Error {}
+const MAX_READING = 40 * 1024 * 1024, BIG = 256 * 1024;
+let reading = 0;
+export async function readText(res, max, turn) {
+  const chunks = [];
+  let n = 0, release;
+  try {
+    if (+res.headers.get('content-length') > max) throw new TooBig();
+    for await (const c of res.body ?? []) {
+      n += c.length; reading += c.length;
+      if (n > max || reading > MAX_READING) throw new TooBig();
+      chunks.push(c);
+      if (turn && !release && n > BIG) release = await turn();
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+  } catch (e) {
+    res.body?.cancel().catch(() => {});
+    throw e;
+  } finally { reading -= n; release?.(); }
+}
+export const MAX_DAV = 5 * 1024 * 1024; // one CalDAV answer: a month of one calendar is a few hundred KB at most
+const DAV_MS = 6000;
+// The connection never opened, so nothing was sent.
+const UNSENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 
 const NS = 'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/"';
 
-async function dav(method, url, { user, password, label: who = 'Radicale' }, body, { headers = { depth: '1', 'content-type': 'application/xml; charset=utf-8' }, ok = [207] } = {}) {
-  let res;
+async function dav(method, url, creds, body, { headers = { depth: '1', 'content-type': 'application/xml; charset=utf-8' }, ok = [207], timeout = DAV_MS } = {}) {
+  const { user, password, label: who = 'Radicale' } = creds;
+  const signal = AbortSignal.timeout(timeout);
   try {
-    res = await fetch(url, {
-      method, body, signal: AbortSignal.timeout(6000),
-      headers: { authorization: 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64'), ...headers },
-    });
+    // Redirects are followed here, not by fetch: it drops the password on the way to another host (iCloud's own
+    // included), and would send an event's text to any host at all.
+    for (let hops = 0; hops < 5; hops++) {
+      const res = await fetch(vet(url, creds), {
+        method, body, signal, redirect: 'manual',
+        headers: { authorization: 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64'), ...headers },
+      });
+      const to = [301, 302, 307, 308].includes(res.status) && res.headers.get('location');
+      if (!to && ok.includes(res.status)) return await readText(res, MAX_DAV);
+      res.body?.cancel().catch(() => {});
+      if (to) { url = new URL(to, url).href; continue; }
+      if (res.status === 401) throw new CalDavError(401, `${who} 帳號或密碼錯誤`);
+      if (res.status === 412) throw new CalDavError(412, '行程在別處被改過');
+      throw new CalDavError(res.status, `${who} 回應 ${res.status}`);
+    }
+    throw new CalDavError(0, `${who} 一直轉到別的網址`, { unsent: true });
   } catch (e) {
-    throw new CalDavError(0, e.name === 'TimeoutError' ? `連線 ${who} 逾時` : `無法連線 ${who}`);
+    if (e instanceof CalDavError) throw e;
+    if (e instanceof TooBig) throw new CalDavError(0, `${who} 給的資料太大`);
+    throw new CalDavError(0, e.name === 'TimeoutError' ? `連線 ${who} 逾時` : `無法連線 ${who}`, { unsent: UNSENT.has(e.cause?.code) });
   }
-  if (res.status === 401) throw new CalDavError(401, `${who} 帳號或密碼錯誤`);
-  if (res.status === 412) throw new CalDavError(412, '行程在別處被改過');
-  if (!ok.includes(res.status)) throw new CalDavError(res.status, `${who} 回應 ${res.status}`);
-  return res.text();
 }
 
 // ponytail: regex XML reading, enough for a multistatus (no nested same-name elements). Swap for a real
@@ -51,7 +105,7 @@ export async function listCalendars(creds) {
     if (!els(els(r, 'resourcetype')[0] ?? '', 'calendar').length) return [];
     const comps = els(r, 'supported-calendar-component-set')[0];
     if (comps && /<(?:[\w-]+:)?comp\b/.test(comps) && !/name\s*=\s*["']VEVENT["']/i.test(comps)) return [];
-    const href = new URL(unxml(els(r, 'href')[0]).trim(), creds.url).href;
+    const href = vet(new URL(unxml(els(r, 'href')[0]).trim(), creds.url).href, creds); // here too, so setup finds out
     const name = unxml(els(r, 'displayname')[0]).trim() || decodeURIComponent(href.split('/').filter(Boolean).pop());
     const timezone = unxml(els(r, 'calendar-timezone')[0]).match(/^TZID:(.+)$/m)?.[1].trim();
     const version = unxml(els(r, 'getctag')[0]).trim() || unxml(els(r, 'sync-token')[0]).trim() || null;
@@ -65,7 +119,7 @@ export async function discoverHome(creds) {
   const one = { depth: '0', 'content-type': 'application/xml; charset=utf-8' };
   const href = (xml, prop, base) => {
     const h = unxml(els(els(xml, prop)[0] ?? '', 'href')[0]).trim();
-    return h ? new URL(h, base).href : null;
+    return h ? vet(new URL(h, base).href, creds) : null; // the home becomes the base for everything after
   };
   const ask = (url, prop) => dav('PROPFIND', url, creds,
     `<?xml version="1.0" encoding="utf-8"?><D:propfind ${NS}><D:prop><${prop}/></D:prop></D:propfind>`, { headers: one });
@@ -124,11 +178,11 @@ export async function findEvent(cals, creds, uid) {
 }
 
 // Without `etag` it only creates (If-None-Match: *); with it, only overwrites that exact version.
-export const putEvent = (href, creds, ics, etag) => dav('PUT', href, creds, ics, {
+export const putEvent = (href, creds, ics, etag, timeout) => dav('PUT', href, creds, ics, {
   headers: { 'content-type': 'text/calendar; charset=utf-8', ...(etag ? { 'if-match': etag } : { 'if-none-match': '*' }) },
-  ok: [200, 201, 204],
+  ok: [200, 201, 204], timeout,
 });
-export const deleteEvent = (href, creds, etag) => dav('DELETE', href, creds, undefined, { headers: { 'if-match': etag }, ok: [200, 204] });
+export const deleteEvent = (href, creds, etag, timeout) => dav('DELETE', href, creds, undefined, { headers: { 'if-match': etag }, ok: [200, 204], timeout });
 
 export const isRecurring = ics => unfold(ics).some(l => /^(RRULE|RECURRENCE-ID)[;:]/i.test(l));
 
@@ -153,19 +207,21 @@ function time(p, tz) {
 }
 
 // Raw VEVENT properties ({NAME: {value, params}}). EXDATE and RDATE may repeat, so they come back as lists;
-// every other property keeps its last value. VEVENTs without DTSTART are dropped.
+// every other property keeps its last value. VEVENTs without DTSTART are dropped, and so are properties nothing here
+// reads: a feed's events all stay in memory (`each`: what to keep of one, feeds.js).
 const MULTI = new Set(['EXDATE', 'RDATE']);
-export function parseComponents(ics) {
+const READ = new Set([...MULTI, 'UID', 'SUMMARY', 'DTSTART', 'DTEND', 'DURATION', 'STATUS', 'LOCATION', 'DESCRIPTION', 'RRULE', 'RECURRENCE-ID']);
+export function parseComponents(ics, each = ev => ev) {
   const out = [];
   let ev = null, depth = 0;
-  for (const line of ics.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)) {
+  for (const [line] of ics.replace(/\r?\n[ \t]/g, '').matchAll(/[^\r\n]+/g)) { // no array of every line: feeds are big
     const m = line.match(/^([\w-]+)((?:;(?:"[^"]*"|[^:;"])*)*):(.*)$/);
     if (!m) continue;
     const [, rawName, rawParams, value] = m;
     const name = rawName.toUpperCase();
     if (name === 'BEGIN') { if (ev) depth++; else if (value.trim() === 'VEVENT') { ev = {}; depth = 1; } continue; }
-    if (name === 'END') { if (ev && --depth === 0) { if (ev.DTSTART) out.push(ev); ev = null; } continue; }
-    if (!ev || depth !== 1) continue; // skip VCALENDAR/VTIMEZONE props and nested VALARMs
+    if (name === 'END') { if (ev && --depth === 0) { if (ev.DTSTART) out.push(each(ev)); ev = null; } continue; }
+    if (!ev || depth !== 1 || !READ.has(name)) continue; // skip VCALENDAR/VTIMEZONE props and nested VALARMs
     const params = Object.fromEntries([...rawParams.matchAll(/;([\w-]+)=("[^"]*"|[^;]*)/g)]
       .map(([, k, v]) => [k.toUpperCase(), v.replace(/^"|"$/g, '')]));
     if (MULTI.has(name)) (ev[name] ??= []).push({ value, params }); else ev[name] = { value, params };

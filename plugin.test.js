@@ -1,6 +1,6 @@
 // Two layers: the real process the way the Jarvis host runs it (key, manifest, x-plugin-secrets header), and the card
-// and tools against a fake Radicale through app(), called with secrets the way kit 0.4 calls them.
-// `npm run plugin:check <this folder>` in the Jarvis repo goes further and checks the views against the component rules.
+// and tools against a fake Radicale through app(), called with secrets the way the kit calls them.
+// `node .jarvis-sdk/bin/jarvis-plugin.js check` goes further and checks the views against the component rules.
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -139,7 +139,7 @@ test('process: x-plugin-secrets reaches the card and tools', async () => {
   const card = await (await call('/cards/upcoming', undefined, KEY, good())).json();
   assert.notEqual(card.view.type, 'callout'); // the process uses the real clock, so whether there are events depends on today
   const r = await call('/tools/calendar.list', { from: '2026-11-16' }, KEY, good());
-  assert.deepEqual((await r.json()).result.map(e => e.uid), ['standup']);
+  assert.deepEqual((await r.json()).result.events.map(e => e.uid), ['standup']);
 });
 
 test('process: /health carries setup (spec 0.4), ok only when Radicale answers', async () => {
@@ -204,15 +204,15 @@ test('card: wrong password shows an error callout, missing password counts as no
 
 test('calendar.list: local times, defaults, validation', async () => {
   const { tools } = plugin();
-  const all = (await tools['calendar.list']({ from: '2026-11-16', to: '2026-12-31' })).result;
+  const all = (await tools['calendar.list']({ from: '2026-11-16', to: '2026-12-31' })).result.events;
   assert.deepEqual(all.map(e => [e.uid, e.start, e.end, e.allday, e.recurring]), [
-    ['standup', '2026-11-16T10:00', '2026-11-16T11:00', false, false],
-    ['weekly', '2026-11-18T10:00', '2026-11-18T11:00', false, true],
-    ['xmas', '2026-12-25', '2026-12-25', true, false], // all-day end is the last day, inclusive
+    ['standup', '2026-11-16T10:00', '2026-11-16T11:00', undefined, undefined], // only what is true is listed
+    ['weekly', '2026-11-18T10:00', '2026-11-18T11:00', undefined, true],
+    ['xmas', '2026-12-25', '2026-12-25', true, undefined], // all-day end is the last day, inclusive
   ]);
   assert.equal(all[0].calendar, '個人');
-  assert.deepEqual((await tools['calendar.list']({})).result.map(e => e.uid), ['standup']); // today only
-  assert.deepEqual((await tools['calendar.list']({ from: '2026-11-16T10:45' })).result.map(e => e.uid), ['standup']);
+  assert.deepEqual((await tools['calendar.list']({})).result.events.map(e => e.uid), ['standup']); // today only
+  assert.deepEqual((await tools['calendar.list']({ from: '2026-11-16T10:45' })).result.events.map(e => e.uid), ['standup']);
   await assert.rejects(tools['calendar.list']({ from: '2026-11-01', to: '2027-01-15' }), /62/);
   await assert.rejects(tools['calendar.list']({ from: '11/16' }), /from 格式/);
   await assert.rejects(tools['calendar.list']({ from: '2026-11-20', to: '2026-11-10' }), /晚於/);
@@ -242,7 +242,7 @@ test('create: timed event with default 1h end, written as UTC, then that day\'s 
   const stored = store.get(`/u/cal/${r.result.uid}.ics`).ics;
   assert.match(stored, /DTSTART:20261120T070000Z\r\nDTEND:20261120T080000Z/);
   assert.match(stored, /DESCRIPTION:a\\, b\\nc/);
-  const listed = (await plugin().tools['calendar.list']({ from: '2026-11-20' })).result;
+  const listed = (await plugin().tools['calendar.list']({ from: '2026-11-20' })).result.events;
   assert.deepEqual(listed.map(e => [e.title, e.start, e.end, e.location]), [['看牙醫', '2026-11-20T15:00', '2026-11-20T16:00', '中山路']]);
 });
 
@@ -350,7 +350,7 @@ test('snapshot: after the first read nothing asks Radicale; a change elsewhere s
   assert.deepEqual(log, []);
 
   editElsewhere('standup', 'iPhone 改的');
-  const title = async () => (await tools['calendar.list']({ from: '2026-11-16' })).result[0].title;
+  const title = async () => (await tools['calendar.list']({ from: '2026-11-16' })).result.events[0].title;
   clock.t += 4 * 60e3;
   assert.equal(await title(), '站會');
   assert.deepEqual(log, []);
@@ -492,12 +492,12 @@ const withSources = (opts = {}, clock = () => now) => {
 test('sources: iCloud (expanded here) and a feed join Radicale, marked read-only; one copy of an event in two places', async () => {
   secrets = everything();
   const { tools } = withSources({ budget: 2000 });
-  const list = (await tools['calendar.list']({ from: '2026-11-16', to: '2026-11-18' })).result;
+  const list = (await tools['calendar.list']({ from: '2026-11-16', to: '2026-11-18' })).result.events;
   assert.deepEqual(list.map(e => [e.uid, e.start, e.calendar, e.source, e.readonly]), [
-    ['standup', '2026-11-16T10:00', '個人', 'radicale', false], // the feed's copy of it is dropped
+    ['standup', '2026-11-16T10:00', '個人', 'radicale', undefined], // the feed's copy of it is dropped
     ['ic-weekly', '2026-11-16T10:30', '工作', 'icloud', true],
     ['holiday', '2026-11-17', '台灣假日', 'ics', true],
-    ['weekly', '2026-11-18T10:00', '個人', 'radicale', false],
+    ['weekly', '2026-11-18T10:00', '個人', 'radicale', undefined],
     ['ic-weekly', '2026-11-18T10:30', '工作', 'icloud', true],
   ]);
   assert.equal(list.find(e => e.uid === 'ic-weekly').recurring, true);
@@ -588,11 +588,11 @@ test('feeds: kept in DATA_DIR under a hash, used after a restart, fetched again 
 
   // restart: the disk copy is fresh, nothing fetched
   const r = await withSources().tools['calendar.list']({ from: '2026-11-17' });
-  assert.deepEqual([r.result.map(e => e.title), feedHits.length], [['補假'], 1]);
+  assert.deepEqual([r.result.events.map(e => e.title), feedHits.length], [['補假'], 1]);
 
   // 20 minutes later: shown at once from the copy, checked in the background with its ETag
   const later = withSources({}, () => new Date(+now + 20 * 60e3));
-  assert.deepEqual((await later.tools['calendar.list']({ from: '2026-11-17' })).result.map(e => e.title), ['補假']);
+  assert.deepEqual((await later.tools['calendar.list']({ from: '2026-11-17' })).result.events.map(e => e.title), ['補假']);
   for (let i = 0; i < 50 && feedHits.length < 2; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(feedHits[1], { url: '/holidays.ics', inm: '"f1"' });
 });
@@ -601,17 +601,17 @@ test('feeds: one per line (a list secret) or with spaces (an old host) both work
   for (const sep of ['\n', ' ']) {
     secrets = { ...good(), ics_urls: [`${feedBase}/holidays.ics`, `webcal://127.0.0.1:1/x.ics`].join(sep) };
     const r = await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });
-    assert.deepEqual(r.result.map(e => e.uid), ['holiday']);
-    assert.match(r.notice, /有一個訂閱的行事曆讀不到/); // the second one, unreachable, counted as a source
+    assert.deepEqual(r.result.events.map(e => e.uid), ['holiday']);
+    assert.match(r.result.notes.join(), /^第 2 個訂閱的行事曆讀不到/); // the second one, unreachable, counted as a source
   }
 });
 
 test('feeds: a broken address never fails the card; glued-together addresses are split', async () => {
   secrets = { ...good(), ics_urls: `${feedBase}/gone.ics${feedBase}/holidays.ics` };
   const r = await withSources({ budget: 2000 }).tools['calendar.list']({ from: '2026-11-17' });
-  assert.deepEqual(r.result.map(e => e.uid), ['holiday']);
-  assert.equal(r.notice, '有一個訂閱的行事曆讀不到：網址失效了，可能被重設過');
-  assert.doesNotMatch(r.notice, /gone|127/);
+  assert.deepEqual(r.result.events.map(e => e.uid), ['holiday']);
+  assert.deepEqual(r.result.notes, ['第 1 個訂閱的行事曆讀不到：網址失效了，可能被重設過']);
+  assert.doesNotMatch(r.result.notes[0], /gone|127/);
 });
 
 test('setup: optional sources are tested only when filled in, and point at their own field', async () => {
@@ -624,7 +624,7 @@ test('setup: optional sources are tested only when filled in, and point at their
   const bad = await s({ ...everything(), icloud_password: 'nope' });
   assert.deepEqual([bad.field, /App 專用密碼/.test(bad.error), /nope/.test(bad.error)], ['icloud_password', true, false]);
   const feed = await s({ ...good(), ics_urls: `${feedBase}/holidays.ics ftp://x` });
-  assert.deepEqual([feed.field, feed.error], ['ics_urls', '第 2 個訂閱網址格式不對，要用 https:// 或 webcal:// 開頭']);
+  assert.deepEqual([feed.field, feed.error], ['ics_urls', '第 2 個訂閱網址格式不對，要用 https:// 或 webcal:// 開頭；家裡的伺服器可以用 http://']);
   const gone = await s({ ...good(), ics_urls: `${feedBase}/gone.ics` });
   assert.deepEqual([gone.field, gone.error], ['ics_urls', '第 1 個訂閱網址讀不到：網址失效了，可能被重設過']);
   // Radicale is still checked first

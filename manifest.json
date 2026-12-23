@@ -1,9 +1,10 @@
 {
   "id": "calendar",
-  "version": "0.5.4",
-  "spec": "0.6",
+  "version": "0.6.0",
+  "spec": "0.9",
+  "timeline": "calendar.timeline",
   "permissions": {
-    "network": true,
+    "network": { "hosts": ["*.icloud.com"], "from_secrets": ["caldav_url", "ics_urls"] },
     "secrets": ["caldav_url", "caldav_user", "caldav_password", "icloud_user", "icloud_password", "ics_urls"],
     "wiki": false
   },
@@ -27,55 +28,61 @@
   ],
   "tools": [
     {
-      "name": "calendar.list", "risk": "read",
-      "description": "列出使用者行事曆在一段時間內的行程，也包含 iPhone 上其他帳號（iCloud、訂閱的行事曆）的行程。from、to 是本地時間，格式 YYYY-MM-DD（整天）或 YYYY-MM-DDTHH:MM；to 是 YYYY-MM-DD 時包含那一整天。沒給 from 就是今天，沒給 to 就和 from 同一天。區間最多 62 天。回傳 [{uid, start, end, allday, title, status, location, calendar, recurring, source, readonly}]：start、end 是本地時間，全天行程是 YYYY-MM-DD 且 end 是最後一天（包含）；status 是 CONFIRMED、TENTATIVE、CANCELLED 或空字串；source 是 radicale、icloud 或 ics（訂閱）。recurring 或 readonly 為 true 的行程不能修改或刪除。有來源暫時讀不到時，notice 會說明。",
+      "name": "calendar.list", "title": "查詢行程", "risk": "read",
+      "description": "列出使用者行事曆在一段時間內的行程，也包含 iPhone 上其他帳號（iCloud、訂閱的行事曆）的行程。from、to 是本地時間，格式 YYYY-MM-DD（整天）或 YYYY-MM-DDTHH:MM；to 是 YYYY-MM-DD 時包含那一整天。沒給 from 就是今天，沒給 to 就和 from 同一天。區間最多 62 天。回傳 {events, omitted, notes}。events 依開始時間排序，每筆是 {uid, start, end, title, calendar, source}，有的話再加 allday、recurring、readonly、status、location：start、end 是本地時間，全天行程（allday: true）是 YYYY-MM-DD 且 end 是最後一天（包含）；source 是 radicale、icloud 或 ics（訂閱）；status 是 CONFIRMED、TENTATIVE 或 CANCELLED。recurring 或 readonly 為 true 的行程不能修改或刪除。omitted 是太多而沒列出的筆數，大於 0 時要告訴使用者還有幾筆，或從最後一筆的 start 接著查。notes 是哪些行事曆這次讀不到或不是最新的，有內容時要告訴使用者。",
       "input": { "from": "string", "to": "string" },
       "examples": [{ "from": "2026-11-16", "to": "2026-11-22" }]
     },
     {
-      "name": "calendar.month", "risk": "read",
+      "name": "calendar.timeline", "title": "首頁摘要的行程", "risk": "read",
+      "description": "只給 Jarvis 首頁的今日摘要用，不要用它回答使用者：它不會說有沒有漏掉行程。查行程一律用 calendar.list。",
+      "input": { "from": "string", "to": "string" },
+      "examples": [{ "from": "2026-11-16", "to": "2026-11-17" }]
+    },
+    {
+      "name": "calendar.month", "title": "顯示月曆", "risk": "read",
       "description": "顯示某個月的月曆（給畫面用）。month 是 YYYY-MM，date 是選中的日子 YYYY-MM-DD，都可以省略。",
       "input": { "month": "string", "date": "string" },
       "examples": [{ "month": "2026-11" }]
     },
     {
-      "name": "calendar.sync", "risk": "read",
-      "description": "不用快取，重新讀取所有行事曆（Radicale、iCloud、訂閱網址），然後顯示那個月的月曆（給畫面用）。使用者說行程沒同步、要重新整理時用。month 是 YYYY-MM，date 是選中的日子 YYYY-MM-DD，都可以省略。result.synced 為 false 表示有來源這次沒讀到，notice 會說明。",
+      "name": "calendar.sync", "title": "重新讀取行事曆", "risk": "read",
+      "description": "不用快取，重新讀取所有行事曆（Radicale、iCloud、訂閱網址），然後顯示那個月的月曆（給畫面用）。使用者說行程沒同步、要重新整理時用。month 是 YYYY-MM，date 是選中的日子 YYYY-MM-DD，都可以省略。result.synced 為 false 表示有來源這次沒讀到，result.notes 說明是哪個。",
       "input": { "month": "string", "date": "string" },
       "examples": [{ "month": "2026-11" }]
     },
     {
-      "name": "calendar.event", "risk": "read",
+      "name": "calendar.event", "title": "顯示行程細節", "risk": "read",
       "description": "顯示一個行程的細節。uid 和 start 都必填，直接用 calendar.list 回傳的 uid 和 start；重複行程靠 start 分辨是哪一次。",
       "input": { "uid": "string", "start": "string" },
       "examples": [{ "uid": "example", "start": "2026-11-16T10:00" }]
     },
     {
-      "name": "calendar.form", "risk": "read",
+      "name": "calendar.form", "title": "打開行程表單", "risk": "read",
       "description": "顯示新增或編輯行程的表單（給畫面用）。給 uid 是編輯那個行程；不給 uid 是新增，date（YYYY-MM-DD）是預設日期。",
       "input": { "date": "string", "uid": "string" },
       "examples": [{ "date": "2026-11-16" }]
     },
     {
-      "name": "calendar.create", "risk": "internal",
-      "description": "新增一個行程。title、start 必填。start、end 是本地時間 YYYY-MM-DDTHH:MM；全天行程設 allday: true（或 start 只給 YYYY-MM-DD），end 給最後一天 YYYY-MM-DD（包含）。沒給 end：一般行程是開始後 1 小時，全天行程是同一天。location、notes 選填。行程一律存進 Radicale；calendar 是 Radicale 上的行事曆名稱，省略時用預設的行事曆。",
+      "name": "calendar.create", "title": "新增行程", "risk": "internal",
+      "description": "新增一個行程。title、start 必填。start、end 是本地時間 YYYY-MM-DDTHH:MM；全天行程設 allday: true（或 start 只給 YYYY-MM-DD），end 給最後一天 YYYY-MM-DD（包含）。沒給 end：一般行程是開始後 1 小時，全天行程是同一天。location、notes 選填。行程一律存進 Radicale；calendar 是 Radicale 上的行事曆名稱，省略時用預設的行事曆；找不到時錯誤訊息會列出每一本的代號，改填代號再試一次。",
       "input": { "title": "string", "start": "string", "end": "string", "allday": "boolean", "location": "string", "notes": "string", "calendar": "string" }
     },
     {
-      "name": "calendar.update", "risk": "internal",
-      "description": "修改一個行程，只改有傳的欄位，其他保持原樣。uid 必填（從 calendar.list 取得）；其他欄位和 calendar.create 相同，location 或 notes 傳空字串會清除。只改 start 或 allday 時，end 會重設成預設值，所以要保留長度就一起傳 end。重複行程和 readonly 的行程（來自 iCloud 或訂閱）不能修改，會回錯誤。不能把行程搬到別的行事曆。etag 選填，通常不用傳：給了的話，行程在那之後被別處改過就不寫入，改回傳最新的版本（result.conflict 為 true）。",
-      "input": { "uid": "string", "etag": "string", "title": "string", "start": "string", "end": "string", "allday": "boolean", "location": "string", "notes": "string" },
-      "examples": [{ "uid": "example", "title": "改名" }]
+      "name": "calendar.update", "title": "修改行程", "risk": "internal",
+      "description": "修改一個行程，只改有傳的欄位，其他保持原樣。uid 必填（從 calendar.list 取得）。current_title 填行程現在的標題，給使用者確認時看，不影響改哪一個；title 是新標題，不改標題就不要傳。其他欄位和 calendar.create 相同，location 或 notes 傳空字串會清除。只改 start 或 allday 時，end 會重設成預設值，所以要保留長度就一起傳 end。重複行程和 readonly 的行程（來自 iCloud 或訂閱）不能修改，會回錯誤。不能把行程搬到別的行事曆。etag 選填，通常不用傳：給了的話，行程在那之後被別處改過就不寫入，改回傳最新的版本（result.conflict 為 true）。",
+      "input": { "uid": "string", "current_title": "string", "etag": "string", "title": "string", "start": "string", "end": "string", "allday": "boolean", "location": "string", "notes": "string" },
+      "examples": [{ "uid": "example", "current_title": "原本的標題", "title": "改名" }]
     },
     {
-      "name": "calendar.delete", "risk": "internal",
-      "description": "刪除一個行程。uid 必填（從 calendar.list 取得）。重複行程和 readonly 的行程不能刪除，會回錯誤。etag 選填，和 calendar.update 相同。",
-      "input": { "uid": "string", "etag": "string" },
+      "name": "calendar.delete", "title": "刪除行程", "risk": "internal",
+      "description": "刪除一個行程。uid 必填（從 calendar.list 取得）。title 填行程的標題，給使用者確認時看，不影響刪哪一個。重複行程和 readonly 的行程不能刪除，會回錯誤。etag 選填，和 calendar.update 相同。",
+      "input": { "uid": "string", "title": "string", "etag": "string" },
       "examples": [{ "uid": "example" }]
     },
     {
-      "name": "calendar.settings", "risk": "internal",
-      "description": "改這個 plugin 的設定。timezone 是 IANA 時區名稱（例如 Asia/Taipei，空字串表示用行事曆的時區）；days 是卡片顯示今天起幾天（1–14 的整數）；calendar 是新增行程時預設寫入的行事曆名稱（空字串表示第一個）。只改有傳的；什麼都不傳時回傳設定表單。",
+      "name": "calendar.settings", "title": "行事曆設定", "risk": "internal",
+      "description": "改這個 plugin 的設定。timezone 是 IANA 時區名稱（例如 Asia/Taipei，空字串表示用行事曆的時區）；days 是卡片顯示今天起幾天（1–14 的整數）；calendar 是新增行程時預設寫入的行事曆名稱或代號（空字串表示第一個）。只改有傳的；什麼都不傳時回傳設定表單。",
       "input": { "timezone": "string", "days": "number", "calendar": "string" },
       "examples": [{}]
     }
