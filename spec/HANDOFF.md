@@ -3,13 +3,13 @@
 > 這份檔案只描述「當下狀態」,每次 /handoff 覆寫。已完成的事看 git log,
 > 未來規劃看 spec,設計決策看 spec/decisions/。
 
-## 狀態：v0.6.0 已打 tag，等 Jarvis 加進官方目錄
+## 狀態：v0.6.0 已在官方目錄，等使用者做 nas 驗收
 - 內容：配合 plugin 規格 0.9，加上連線的限制（`decisions/0005`，`decisions/0004` 最後一段）。
 - 驗證過：74 項測試全過；SDK 的 `check --secrets`（假伺服器）沒有 ✗；用 SDK 的預覽做過新增、修改、刪除。
 - nas 的 Jarvis 已經支援規格 0.9（Jarvis 的 session 2026-12-23 在 nas 上確認）。
 
 ## 下次第一件事
-- 確認官方目錄裡已經有 v0.6.0（已經請 Jarvis 的 session 加）。
+- 驗收時有網域被擋的話，把「已安裝」列出的網域和畫面上的訊息一起轉給 Jarvis 的 session。
 - 請使用者照 `spec/nas-acceptance.md` 第 0 段的順序驗收。0.6.0 新加的是 E4。手冊寫成 0.5.4 和 0.6.0 一起驗收，這一點使用者還沒確認。
 - 做完 E3.18 後，請 Jarvis 的 session 從 nas 讀 `calendar.month`、`calendar.event`、`calendar.form` 的耗時。
 - 結果整理進手冊的「紀錄」表，之後跑 `/wiki-sync-check`。
